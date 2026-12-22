@@ -126,9 +126,11 @@ until the new one has proved itself.
      the room can take a few minutes to notice, and the minute starts then.
    - The game in a second tab takes over, and the first tab pauses.
    - Losing the connection while a room opens ends in the room or in the lobby.
-   - A page whose connection is refused tries again. In a room, run
-     `for (let i = 0; i < 40; i++) new WebSocket('/ws/gomoku')` in the browser console, which uses
-     up the limit of your address, and reload. The room is back within about a minute.
+   - A page whose connection is refused tries again. In the lobby, run
+     `for (let i = 0; i < 40; i++) new WebSocket('/ws/gomoku')` in the browser console until it
+     reports refused connections, because Cloudflare counts only roughly, and reload. The page says
+     that it has lost the connection, and shows the rooms by itself within a minute or two. In a
+     room, this could last longer than a seat is kept.
    - A match goes on after another `pnpm deploy:preview`, and after [rolling back](#roll-back)
      `crystal-games-preview` to the version before.
    - `pnpm exec wrangler tail crystal-games-preview` shows no cookie and no ticket.
@@ -142,9 +144,10 @@ until the new one has proved itself.
    check again.
 5. Connections that are open stay with the previous server. Its pages cannot talk to the new
    application: players reload them and choose a nickname again. Stop the server when no match is
-   running there any more. You still reach its room list at the address of that server. Press
-   **刷新列表** right before you look, because the list does not change by itself when a match
-   starts.
+   running there any more. You still reach its room list at the address of that server, but the
+   list does not change by itself when a match starts. Right before you stop the server, press
+   **刷新列表** and wait for the short message **刷新成功**. No room may then say **对局中**. If the
+   message does not appear, the list is an old one: reload the page and try again.
 
 If something is wrong, go back in this order:
 
