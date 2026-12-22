@@ -1,12 +1,35 @@
-import type { ErrorCode, ErrorResponse, PingResponse } from '@shared/gomoku/protocol'
-import { Hono, type Context } from 'hono'
+import {
+  MAX_HTTP_BODY_BYTES,
+  SESSION_COOKIE_MAX_AGE_SECONDS,
+  TICKET_TTL_MS
+} from '@shared/gomoku/limits'
+import {
+  registerRequestSchema,
+  roomIdSchema,
+  ticketRequestSchema,
+  type ErrorCode,
+  type ErrorResponse,
+  type PingResponse,
+  type RegisterResponse,
+  type TicketResponse,
+  type VerifyResponse
+} from '@shared/gomoku/protocol'
+import { normalizeNickname } from '@shared/gomoku/text'
+import { Hono, type Context, type MiddlewareHandler } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { methodNotAllowed } from 'hono/method-not-allowed'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
+import { getLobby, getRoom } from './contract'
+import { isCredential } from './credentials'
 
 export { GomokuRoom } from './games/gomoku/room'
 export { GomokuLobby } from './lobby/lobby'
 
 type AppEnv = { Bindings: Env }
+
+const SESSION_COOKIE = 'gomoku_session'
+const SESSION_COOKIE_PATH = '/api/v1/gomoku'
 
 const app = new Hono<AppEnv>()
 
@@ -20,7 +43,12 @@ function errorResponse(
   return c.json<ErrorResponse>({ error: { code, message } }, status)
 }
 
+// Middleware
+
 app.use('/api/*', async (c, next) => {
+  if (await isRateLimited(c, c.env.API_LIMITER)) {
+    return errorResponse(c, 429, 'RATE_LIMITED', 'Too many requests')
+  }
   await next()
   c.header('Cache-Control', 'no-store')
 })
@@ -35,7 +63,88 @@ app.use(
   })
 )
 
+const requireSameOrigin: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (!isSameOrigin(c)) return errorResponse(c, 403, 'FORBIDDEN_ORIGIN', 'Foreign origin')
+  await next()
+}
+
+const limitBody = bodyLimit({
+  maxSize: MAX_HTTP_BODY_BYTES,
+  onError: c => errorResponse(c, 413, 'INVALID_PAYLOAD', 'The body is too large')
+})
+
+// API
+//
+// Tabs share the session cookie, so only the two routes that a player calls on purpose change it. A
+// late reply of any other could wipe a session that another tab has just started.
+
 app.get('/api/v1/ping', c => c.json<PingResponse>({ status: 'healthy', message: 'pong' }))
+
+app.post('/api/v1/gomoku/register', requireSameOrigin, limitBody, async c => {
+  const body = registerRequestSchema.safeParse(await readJson(c))
+  if (!body.success) return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid body')
+  const nickname = normalizeNickname(body.data.nickname)
+  if (!nickname) return errorResponse(c, 400, 'INVALID_NICKNAME', 'The nickname is empty')
+  const session = await askLobby(c, async lobby => lobby.register(nickname, readSession(c)))
+  setCookie(c, SESSION_COOKIE, session.token, {
+    ...cookieScope(c),
+    maxAge: SESSION_COOKIE_MAX_AGE_SECONDS
+  })
+  return c.json<RegisterResponse>({ playerId: session.playerId, nickname: session.nickname })
+})
+
+app.post('/api/v1/gomoku/verify', requireSameOrigin, limitBody, async c => {
+  const token = readSession(c)
+  if (!token) return c.json<VerifyResponse>({ valid: false })
+  return c.json<VerifyResponse>(await askLobby(c, async lobby => lobby.verify(token)))
+})
+
+app.post('/api/v1/gomoku/ticket', requireSameOrigin, limitBody, async c => {
+  const body = ticketRequestSchema.safeParse(await readJson(c))
+  if (!body.success) return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid body')
+  const token = readSession(c)
+  if (!token) return errorResponse(c, 401, 'INVALID_SESSION', 'No valid session')
+  const result = await askLobby(c, async lobby => lobby.issueTicket(token, body.data))
+  if (!result.ok) {
+    const status = result.code === 'INVALID_SESSION' ? 401 : 409
+    return errorResponse(c, status, result.code, result.message)
+  }
+  return c.json<TicketResponse>({ ticket: result.ticket, expiresInMs: TICKET_TTL_MS })
+})
+
+app.post('/api/v1/gomoku/logout', requireSameOrigin, limitBody, async c => {
+  const token = readSession(c)
+  // If this fails, the cookie stays, so that the player can try again.
+  if (token) await askLobby(c, async lobby => lobby.logout(token))
+  deleteCookie(c, SESSION_COOKIE, cookieScope(c))
+  return c.body(null, 204)
+})
+
+// Sockets
+
+// The client authenticates with its first frame, because a ticket in the URL would end up in logs.
+app.get('/ws/gomoku', async c => {
+  if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
+    return errorResponse(c, 426, 'UPGRADE_REQUIRED', 'Expected a WebSocket upgrade')
+  }
+  if (!isSameOrigin(c)) return errorResponse(c, 403, 'FORBIDDEN_ORIGIN', 'Foreign origin')
+  const roomId = c.req.query('roomId')
+  if (roomId !== undefined && !roomIdSchema.safeParse(roomId).success) {
+    return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid roomId')
+  }
+  if (await isRateLimited(c, c.env.SOCKET_LIMITER)) {
+    return errorResponse(c, 429, 'RATE_LIMITED', 'Too many connections')
+  }
+  if (roomId === undefined) return askLobby(c, async lobby => lobby.fetch(c.req.raw))
+  try {
+    return await getRoom(c.env, roomId).fetch(c.req.raw)
+  } catch (error) {
+    console.error('Connecting to a room failed', error)
+    return errorResponse(c, 503, 'ROOM_UNAVAILABLE', 'The room cannot be reached at the moment')
+  }
+})
+
+// Everything else
 
 // Runs for anything no route or asset matched. The asset router's own single-page fallback would
 // also answer a missing script with the page shell and status 200, so the Worker serves the shell
@@ -52,8 +161,61 @@ app.notFound(c => {
 
 app.onError((error, c) => {
   console.error(error)
+  if (error instanceof LobbyUnreachableError) {
+    return errorResponse(c, 503, 'INTERNAL_ERROR', error.message)
+  }
   return errorResponse(c, 500, 'INTERNAL_ERROR', 'Internal error')
 })
+
+// Helpers
+
+async function isRateLimited(c: Context<AppEnv>, limiter: RateLimit): Promise<boolean> {
+  // Cloudflare always sets the address. Where it is missing, as in local development, everyone
+  // shares one limit.
+  const { success } = await limiter.limit({ key: c.req.header('CF-Connecting-IP') ?? 'unknown' })
+  return !success
+}
+
+function isSameOrigin(c: Context<AppEnv>): boolean {
+  return c.req.header('Origin') === new URL(c.req.url).origin
+}
+
+async function readJson(c: Context<AppEnv>): Promise<unknown> {
+  try {
+    return await c.req.json()
+  } catch {
+    return undefined
+  }
+}
+
+function readSession(c: Context<AppEnv>): string | null {
+  const token = getCookie(c, SESSION_COOKIE)
+  return token && isCredential(token) ? token : null
+}
+
+function cookieScope(c: Context<AppEnv>) {
+  const isPlainHttp = new URL(c.req.url).protocol === 'http:'
+  return {
+    path: SESSION_COOKIE_PATH,
+    httpOnly: true,
+    sameSite: 'Strict',
+    secure: !(c.env.ENVIRONMENT === 'development' && isPlainHttp)
+  } as const
+}
+
+class LobbyUnreachableError extends Error {}
+
+/** Calls the lobby. If that fails, the request is answered with a 503. */
+async function askLobby<T>(
+  c: Context<AppEnv>,
+  call: (lobby: ReturnType<typeof getLobby>) => Promise<T>
+): Promise<T> {
+  try {
+    return await call(getLobby(c.env))
+  } catch (cause) {
+    throw new LobbyUnreachableError('The lobby cannot be reached at the moment', { cause })
+  }
+}
 
 function isPageNavigation({ method, headers }: Request): boolean {
   if (method !== 'GET' && method !== 'HEAD') return false

@@ -1,0 +1,858 @@
+import {
+  CHAT_INTERVAL_MS,
+  DISCONNECT_GRACE_MS,
+  PEER_RETRY_DELAY_MS,
+  RESERVATION_TTL_MS,
+  RETRACT_COOLDOWN_MS,
+  ROOM_ACTION_INTERVAL_MS,
+  SOCKET_SILENCE_TIMEOUT_MS,
+  WAITING_AUDIT_INTERVAL_MS
+} from '@shared/gomoku/limits'
+import { CLOSE } from '@shared/gomoku/protocol'
+import {
+  abortAllDurableObjects,
+  evictDurableObject,
+  reset,
+  runDurableObjectAlarm,
+  runInDurableObject
+} from 'cloudflare:test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  blockReports,
+  captureErrors,
+  forceRoomCode,
+  holdNextRedemption,
+  holdNextReport,
+  loseNextReportAnswer,
+  watchReports
+} from '../../test/faults'
+import {
+  advance,
+  BLACK_WINS,
+  lobbyStub,
+  newRequestId,
+  openRoom,
+  Player,
+  playMoves,
+  roomStub,
+  settle,
+  startMatch,
+  TestSocket
+} from '../../test/players'
+
+beforeEach(async () => {
+  await reset()
+  vi.setSystemTime(Date.now())
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+const untilOffline = (socket: TestSocket, seat: 'host' | 'opponent') =>
+  socket.untilState(`the ${seat} offline`, state => state[seat]?.isOffline === true)
+
+async function runRoomAlarm(roomId: string): Promise<void> {
+  expect(await runDurableObjectAlarm(roomStub(roomId))).toBe(true)
+}
+
+const hasStorage = (roomId: string) =>
+  runInDurableObject(roomStub(roomId), async (_, { storage }) => {
+    const tables = storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'room'").toArray()
+    return tables.length > 0 || (await storage.getAlarm()) !== null
+  })
+
+/** Waits for the report that lists this many members. */
+const reportOf = (reports: ReturnType<typeof watchReports>, memberCount: number) =>
+  vi.waitFor(() => {
+    const report = reports.mock.lastCall?.[0]
+    expect(report?.members).toHaveLength(memberCount)
+    return report!
+  })
+
+/** The identity of a visit, which no client ever sees. */
+const visitOf = ({ playerId }: Player) =>
+  runInDurableObject(lobbyStub(), (_, { storage }) => {
+    const query = 'SELECT membership_id AS id FROM memberships WHERE player_id = ?'
+    return storage.sql.exec<{ id: string }>(query, playerId).one().id
+  })
+
+const alarmTime = (roomId: string) =>
+  runInDurableObject(roomStub(roomId), (_, { storage }) => storage.getAlarm())
+
+describe('a match', () => {
+  it('is played to the end and followed by a rematch with swapped colours', async () => {
+    const table = await openRoom(['甲', '乙', '丙'])
+    const [host, opponent, spectator] = table.sockets
+    await startMatch(table)
+    const [{ playerId: hostId }, { playerId: opponentId }] = table.players as [Player, Player]
+    expect(spectator!.state).toMatchObject({
+      status: 'playing',
+      turn: 'black',
+      hostColor: 'black',
+      matchPlayers: { black: { id: hostId, name: '甲' }, white: { id: opponentId, name: '乙' } }
+    })
+
+    await playMoves(table, BLACK_WINS)
+    expect(spectator!.state).toMatchObject({ status: 'waiting', winner: 'black' })
+    expect(spectator!.state.history).toHaveLength(9)
+    expect(spectator!.state.winningLine).toHaveLength(5)
+    expect(host!.state.host?.isReady).toBe(false)
+
+    const { matchId } = host!.state
+    await startMatch(table)
+    expect(opponent!.state).toMatchObject({ opponentColor: 'black', consecutiveGames: 2 })
+    expect(opponent!.state.matchId).not.toBe(matchId)
+    expect(spectator!.systemTexts).toEqual([
+      '【丙】加入了房间。',
+      '【甲】已准备',
+      '【乙】已准备',
+      '双方准备完毕，对局正式开始！',
+      '【甲】执黑（先手），【乙】执白（后手）。',
+      '对局结束！【甲】达成五子相连，获得胜利！🎉',
+      '【甲】已准备',
+      '【乙】已准备',
+      '双方准备完毕，对局正式开始！',
+      '【乙】执黑（先手），【甲】执白（后手）。'
+    ])
+  })
+
+  it('ends with a resignation', async () => {
+    const table = await openRoom(['甲', '乙'])
+    await startMatch(table)
+    expect(await table.sockets[1]!.act('resign')).toBe('ok')
+    await settle(table.sockets)
+    expect(table.sockets[0]!.state).toMatchObject({ winner: 'black', winningLine: [] })
+  })
+
+  it('lets a player take back a stone if the other agrees', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await startMatch(table)
+    await playMoves(table, [[7, 7]])
+    expect(await host!.act('request_retract')).toBe('ok')
+    await settle(table.sockets)
+    expect(host!.state).toMatchObject({ retractPending: true, retractRequestedBySelf: true })
+    expect(opponent!.state).toMatchObject({
+      retractPending: true,
+      retractRequestedBySelf: false,
+      retractRequesterName: '甲'
+    })
+    expect(await host!.act('retract_respond', { agree: true })).toBe('PERMISSION_DENIED')
+    expect(await opponent!.act('retract_respond', { agree: true })).toBe('ok')
+    await settle(table.sockets)
+    expect(host!.state).toMatchObject({ history: [], turn: 'black', retractPending: false })
+
+    await playMoves(table, [[7, 7]])
+    expect(await host!.act('request_retract')).toBe('PERMISSION_DENIED')
+    advance(RETRACT_COOLDOWN_MS)
+    expect(await host!.act('request_retract')).toBe('ok')
+  })
+})
+
+describe('snapshots', () => {
+  it('tell each viewer who they are, even among equal nicknames', async () => {
+    const { players, sockets } = await openRoom(['同名', '同名', '同名'])
+    const roles = sockets.map(socket => socket.state.self)
+    expect(roles).toEqual([
+      { playerId: players[0]!.playerId, role: 'host', color: 'black' },
+      { playerId: players[1]!.playerId, role: 'opponent', color: 'white' },
+      { playerId: players[2]!.playerId, role: 'spectator' }
+    ])
+  })
+
+  it('contain nothing that is private', async () => {
+    const reports = watchReports()
+    const { players, sockets } = await openRoom(['甲', '乙', '丙'])
+    const { members } = await reportOf(reports, 3)
+    const frames = JSON.stringify(sockets.map(socket => socket.frames))
+    const tokens = players.map(player => player.cookie.split('=')[1]!)
+    for (const secret of [...members, ...tokens, 'membershipId', 'generation', 'instanceId']) {
+      expect(frames).not.toContain(secret)
+    }
+  })
+})
+
+describe('requests', () => {
+  it('are answered again without a second effect when the reply got lost', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await startMatch(table)
+    const move = {
+      matchId: host!.state.matchId,
+      expectedRevision: host!.state.revision,
+      row: 7,
+      col: 7
+    }
+    const requestId = newRequestId()
+    expect(await host!.request('place_stone', move, requestId)).toBe('ok')
+    await settle(table.sockets)
+    expect(await opponent!.place(8, 8)).toBe('ok')
+    await settle(table.sockets)
+    const { revision } = host!.state
+
+    // By now the revision is outdated, but the replay is recognised first. The record survives a
+    // new socket and a restart as well.
+    expect(await host!.request('place_stone', move, requestId)).toBe('ok')
+    await evictDurableObject(roomStub(table.roomId))
+    const again = await table.players[0]!.enterRoom(table.roomId)
+    expect(await again.request('place_stone', move, requestId)).toBe('ok')
+    expect(again.state.history).toHaveLength(2)
+    expect(again.state.revision).toBe(revision + 1)
+  })
+
+  it('that change nothing are acknowledged without a broadcast', async () => {
+    const { sockets } = await openRoom(['甲', '乙'])
+    const [host, opponent] = sockets
+    expect(await host!.request('toggle_ready', { ready: true })).toBe('ok')
+    await settle(sockets)
+    const seen = opponent!.frames.length
+    expect(await host!.request('toggle_ready', { ready: true })).toBe('ok')
+    expect(await opponent!.request('toggle_ready', { ready: false })).toBe('ok')
+    expect(opponent!.frames.length).toBe(seen + 1)
+  })
+
+  it('see the new snapshot before the acknowledgement', async () => {
+    const { sockets } = await openRoom(['甲', '乙'])
+    const [host] = sockets
+    expect(await host!.request('toggle_ready', { ready: true })).toBe('ok')
+    expect(host!.state.host!.isReady).toBe(true)
+    expect(host!.frames.slice(-3).map(frame => frame.type)).toEqual([
+      'room_state',
+      'chat_message',
+      'action_ack'
+    ])
+  })
+
+  it('about an outdated position are refused with a fresh snapshot', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await startMatch(table)
+    const { matchId, revision } = host!.state
+    await playMoves(table, [
+      [7, 7],
+      [8, 8]
+    ])
+    const seen = host!.frames.length
+    const old = { matchId, expectedRevision: revision }
+    expect(await host!.request('place_stone', { ...old, row: 0, col: 0 })).toBe('STALE_STATE')
+    await host!.until('the fresh snapshot', () => host!.frames.length === seen + 2)
+    expect(host!.frames.at(-1)).toMatchObject({
+      type: 'room_state',
+      data: { revision: host!.state.revision }
+    })
+    expect(await host!.request('resign', old)).toBe('STALE_STATE')
+    expect(await host!.request('request_retract', old)).toBe('STALE_STATE')
+    expect(await opponent!.request('retract_respond', { ...old, agree: true })).toBe('STALE_STATE')
+    const future = { matchId, expectedRevision: host!.state.revision + 1, row: 0, col: 0 }
+    expect(await host!.request('place_stone', future)).toBe('STALE_STATE')
+    expect(host!.state).toMatchObject({ status: 'playing' })
+    expect(host!.state.history).toHaveLength(2)
+  })
+
+  it('about the previous match do not touch the rematch', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await startMatch(table)
+    const { matchId } = opponent!.state
+    expect(await host!.act('resign')).toBe('ok')
+    await startMatch(table)
+    const late = { matchId, expectedRevision: opponent!.state.revision }
+    expect(await opponent!.request('place_stone', { ...late, row: 7, col: 7 })).toBe('STALE_STATE')
+    expect(await opponent!.request('resign', late)).toBe('STALE_STATE')
+    expect(opponent!.state).toMatchObject({ status: 'playing', history: [] })
+  })
+
+  it('to place a stone succeed although a spectator joined in between', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host] = table.sockets
+    await startMatch(table)
+    const { matchId, revision } = host!.state
+    const spectator = await (await Player.register('丙')).join(table.roomId)
+    await settle([...table.sockets, spectator])
+    expect(host!.state.revision).toBeGreaterThan(revision)
+    const move = { matchId, expectedRevision: revision, row: 7, col: 7 }
+    expect(await host!.request('place_stone', move)).toBe('ok')
+  })
+
+  it('for one open seat are granted to exactly one spectator', async () => {
+    const { sockets } = await openRoom(['甲', '乙', '丙', '丁'])
+    const [host, opponent, first, second] = sockets
+    expect(await first!.request('claim_seat')).toBe('PERMISSION_DENIED')
+    expect(await opponent!.request('leave_room')).toBe('ok')
+    await host!.untilState('an open seat', state => state.opponent === null)
+    advance(ROOM_ACTION_INTERVAL_MS)
+    const outcomes = await Promise.all([
+      first!.request('claim_seat'),
+      second!.request('claim_seat')
+    ])
+    expect(outcomes.toSorted()).toEqual(['PERMISSION_DENIED', 'ok'])
+    await settle([host!, first!, second!])
+    expect(host!.state.spectators).toHaveLength(1)
+  })
+
+  it('to change the settings are for the host', async () => {
+    const { sockets } = await openRoom(['甲', '乙', '丙'])
+    const [host, opponent, spectator] = sockets
+    const config = { autoJoinSpectator: true }
+    expect(await opponent!.request('configure_room', { config })).toBe('PERMISSION_DENIED')
+    expect(await host!.request('configure_room', { config: {} })).toBe('INVALID_ROOM_CONFIG')
+    expect(await host!.request('configure_room', { config })).toBe('ok')
+    expect(await opponent!.request('leave_room')).toBe('ok')
+    await spectator!.untilState('a promotion', state => state.self.role === 'opponent')
+    expect(spectator!.systemTexts).toContain('【丙】已自动补位成为对局玩家。')
+  })
+})
+
+describe('chat', () => {
+  it('reaches everyone, but only players may write', async () => {
+    const { players, sockets } = await openRoom(['甲', '乙', '丙'])
+    const [host, opponent, spectator] = sockets
+    const requestId = newRequestId()
+    expect(await host!.request('send_chat', { text: ' 你好 ' }, requestId)).toBe('ok')
+    const isChat = (socket: TestSocket) => socket.messages.find(message => !message.isSystem)
+    for (const socket of sockets) {
+      expect(await socket.until('the message', () => isChat(socket))).toMatchObject({
+        id: `${players[0]!.playerId}:${requestId}`,
+        senderId: players[0]!.playerId,
+        senderName: '甲',
+        text: '你好'
+      })
+    }
+    expect(await spectator!.request('send_chat', { text: '加油' })).toBe('SPECTATOR_CHAT_FORBIDDEN')
+    expect(await host!.request('configure_room', { config: { disableChat: true } })).toBe('ok')
+    expect(await opponent!.request('send_chat', { text: '喂' })).toBe('CHAT_DISABLED')
+  })
+
+  it('is limited to one message per second, not counting a resend', async () => {
+    const { sockets } = await openRoom(['甲', '乙'])
+    const [host, opponent] = sockets
+    const requestId = newRequestId()
+    expect(await host!.request('send_chat', { text: '一' }, requestId)).toBe('ok')
+    expect(await host!.request('send_chat', { text: '二' })).toBe('RATE_LIMITED')
+    expect(await host!.request('send_chat', { text: '一' }, requestId)).toBe('ok')
+    advance(CHAT_INTERVAL_MS)
+    expect(await host!.request('send_chat', { text: '三' })).toBe('ok')
+    const texts = () => opponent!.messages.filter(message => !message.isSystem)
+    await opponent!.until('the last message', () => texts().at(-1)?.text === '三')
+    expect(texts().map(message => message.text)).toEqual(['一', '三'])
+  })
+})
+
+describe('leaving', () => {
+  it('takes effect at once, in the room and in the lobby', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲', '乙', '丙'])
+    const [host, opponent] = sockets
+    expect(await host!.request('leave_room')).toBe('ok')
+    // The lobby already knows when the reply arrives.
+    expect(await players[0]!.roomId()).toBeNull()
+    expect(await host!.untilClosed()).toEqual(CLOSE.LEFT_ROOM)
+    await opponent!.untilState('a new host', state => state.self.role === 'host')
+    expect(opponent!.systemTexts.slice(-2)).toEqual([
+      '【甲】离开了房间。',
+      '提示：房主已离开，【乙】成为了新房主！👑'
+    ])
+    expect(await players[1]!.roomId()).toBe(roomId)
+  })
+
+  it('answers the last player before the room disappears without a trace', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲'])
+    expect(await hasStorage(roomId)).toBe(true)
+    expect(await sockets[0]!.request('leave_room')).toBe('ok')
+    expect(await sockets[0]!.untilClosed()).toEqual(CLOSE.LEFT_ROOM)
+    expect(await hasStorage(roomId)).toBe(false)
+    const lobby = await players[0]!.enterLobby()
+    expect(lobby.roomLists).toEqual([[]])
+    advance(ROOM_ACTION_INTERVAL_MS)
+    expect(await lobby.request('join_room', { roomId })).toBe('ROOM_NOT_FOUND')
+  })
+
+  it('works while the lobby is out of reach, which hears of it later', async () => {
+    captureErrors()
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    const unblock = blockReports()
+    expect(await sockets[1]!.request('leave_room')).toBe('ok')
+    expect(await players[1]!.roomId()).toBe(roomId)
+    unblock()
+
+    // Until then the lobby still sends the player there, where the visit is over.
+    const refused = await players[1]!.connect(roomId)
+    expect(await refused.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(refused.frames).toMatchObject([{ data: { code: 'NOT_ROOM_MEMBER' } }])
+    expect(await players[1]!.roomId()).toBeNull()
+  })
+
+  it('reports again from the alarm', async () => {
+    captureErrors()
+    const { roomId, players, sockets } = await openRoom(['甲'])
+    const unblock = blockReports()
+    expect(await sockets[0]!.request('leave_room')).toBe('ok')
+    expect(await alarmTime(roomId)).toBe(Date.now() + PEER_RETRY_DELAY_MS)
+    expect(await players[0]!.roomId()).toBe(roomId)
+
+    advance(PEER_RETRY_DELAY_MS)
+    await runRoomAlarm(roomId)
+    expect(await hasStorage(roomId)).toBe(true)
+    unblock()
+    advance(PEER_RETRY_DELAY_MS)
+    await runRoomAlarm(roomId)
+    expect(await hasStorage(roomId)).toBe(false)
+    expect(await players[0]!.roomId()).toBeNull()
+  })
+})
+
+describe('admission', () => {
+  it('writes nothing for a socket without a valid ticket', async () => {
+    const player = await Player.register('甲')
+    const socket = await TestSocket.open('123456')
+    socket.authenticate(await player.ticket())
+    expect(await socket.untilClosed()).toEqual(CLOSE.UNAUTHORIZED)
+    expect(socket.frames).toMatchObject([{ data: { code: 'INVALID_TICKET' } }])
+    expect(await hasStorage('123456')).toBe(false)
+  })
+
+  it('replaces the previous socket of the player, whose late end changes nothing', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    const [first, opponent] = sockets
+    const second = await players[0]!.enterRoom(roomId)
+    expect(await first!.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
+    expect(second.authenticated!.room).toEqual({ roomId, role: 'host', resumed: true })
+    expect(await second.request('toggle_ready', { ready: true })).toBe('ok')
+    await settle([second, opponent!])
+    expect(opponent!.state.host).toMatchObject({ isOffline: false, isReady: true })
+    // Changing sockets is not worth a message.
+    expect(opponent!.systemTexts.some(text => text.includes('重新连接'))).toBe(false)
+  })
+
+  it('is refused if the visit ended while its ticket was being redeemed', async () => {
+    const { roomId, sockets } = await openRoom(['甲', '乙'])
+    const player = await Player.register('丙')
+    await player.reserve(roomId)
+    const redemption = holdNextRedemption()
+    const socket = await player.connect(roomId)
+    await redemption.untilHeld()
+
+    const lobby = await player.enterLobby()
+    expect(await lobby.request('leave_room')).toBe('ok')
+    redemption.release()
+    expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(socket.frames).toMatchObject([{ data: { code: 'ROOM_UNAVAILABLE' } }])
+    expect(sockets[0]!.state.spectators).toEqual([])
+    expect(await player.roomId()).toBeNull()
+  })
+
+  it('is refused if the room has told the lobby meanwhile that nobody came', async () => {
+    const reports = watchReports()
+    const { roomId } = await openRoom(['甲', '乙'])
+    const { instanceId } = await reportOf(reports, 2)
+    const player = await Player.register('丙')
+    await player.reserve(roomId)
+
+    const redemption = holdNextRedemption()
+    const socket = await player.connect(roomId)
+    await redemption.untilHeld()
+    const visit = { instanceId, membershipId: await visitOf(player) }
+    expect(await roomStub(roomId).hasMember(visit)).toBe(false)
+    redemption.release()
+    expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(await roomStub(roomId).hasMember(visit)).toBe(false)
+  })
+
+  it('is refused for a visit that ended before the lobby heard that it had begun', async () => {
+    captureErrors()
+    const { roomId, players, sockets } = await openRoom(['甲'])
+    const player = await Player.register('乙')
+    await player.reserve(roomId)
+    const unblock = blockReports()
+    const first = await player.enterRoom(roomId)
+    expect(await first.request('leave_room')).toBe('ok')
+
+    // For the lobby it is still a reservation, so it hands out another ticket for the same visit.
+    const again = await player.connect(roomId)
+    expect(await again.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(again.frames).toMatchObject([{ data: { code: 'NOT_ROOM_MEMBER' } }])
+    expect(sockets[0]!.state.opponent).toBeNull()
+
+    unblock()
+    advance(PEER_RETRY_DELAY_MS)
+    await runRoomAlarm(roomId)
+    expect(await player.roomId()).toBeNull()
+    expect(await players[0]!.roomId()).toBe(roomId)
+  })
+
+  it('to an earlier room with the same code is refused', async () => {
+    forceRoomCode('424242')
+    const table = await openRoom(['甲', '乙'])
+    const late = await Player.register('丙')
+    await late.reserve('424242')
+    const redemption = holdNextRedemption()
+    const lateSocket = await late.connect('424242')
+    await redemption.untilHeld()
+
+    // Everyone leaves, and somebody else opens a new room that gets the same code.
+    expect(await table.sockets[0]!.request('leave_room')).toBe('ok')
+    expect(await table.sockets[1]!.request('leave_room')).toBe('ok')
+    const next = await openRoom(['丁'])
+    expect(next.roomId).toBe('424242')
+
+    redemption.release()
+    expect(await lateSocket.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(lateSocket.frames).toMatchObject([{ data: { code: 'ROOM_UNAVAILABLE' } }])
+    expect(await next.sockets[0]!.request('toggle_ready', { ready: false })).toBe('ok')
+    expect(next.sockets[0]!.snapshots).toHaveLength(1)
+    expect(await next.players[0]!.roomId()).toBe('424242')
+    expect(await late.roomId()).toBeNull()
+  })
+
+  it('does not bring back a room that closed meanwhile', async () => {
+    const { roomId, sockets } = await openRoom(['甲'])
+    const player = await Player.register('乙')
+    await player.reserve(roomId)
+    const redemption = holdNextRedemption()
+    const socket = await player.connect(roomId)
+    await redemption.untilHeld()
+    expect(await sockets[0]!.request('leave_room')).toBe('ok')
+    redemption.release()
+    expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(socket.frames).toMatchObject([{ data: { code: 'ROOM_UNAVAILABLE' } }])
+    expect(await hasStorage(roomId)).toBe(false)
+  })
+
+  it('is refused to a confirmed member the room does not know, and corrects the lobby', async () => {
+    const reports = watchReports()
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    const { instanceId } = await reportOf(reports, 2)
+    expect(await sockets[1]!.request('leave_room')).toBe('ok')
+    const { playerId } = players[1]!
+    await runInDurableObject(lobbyStub(), (_, { storage }) => {
+      const query = "INSERT INTO memberships VALUES (?, 'lost-visit', ?, 'confirmed', NULL)"
+      storage.sql.exec(query, playerId, instanceId)
+    })
+    const socket = await players[1]!.connect(roomId)
+    expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(socket.frames).toMatchObject([{ data: { code: 'NOT_ROOM_MEMBER' } }])
+    expect(await players[1]!.roomId()).toBeNull()
+    expect(sockets[0]!.state.opponent).toBeNull()
+  })
+
+  it('still counts if the reservation would have run out while its ticket was redeemed', async () => {
+    const { roomId } = await openRoom(['甲'])
+    const player = await Player.register('乙')
+    await player.reserve(roomId)
+    advance(RESERVATION_TTL_MS - 1)
+    const redemption = holdNextRedemption()
+    const socket = await player.connect(roomId)
+    await redemption.untilHeld()
+    advance(1)
+    expect(await runDurableObjectAlarm(lobbyStub())).toBe(true)
+    redemption.release()
+    await socket.until('the snapshot', () => socket.snapshots.length > 0)
+    expect(await player.roomId()).toBe(roomId)
+  })
+
+  it('to a newer room with the same code discards what the earlier one left', async () => {
+    captureErrors()
+    forceRoomCode('424242')
+    const { players, sockets } = await openRoom(['甲'])
+    const unblock = blockReports()
+    expect(await sockets[0]!.request('leave_room')).toBe('ok')
+    const lobby = await players[0]!.enterLobby()
+    expect(await lobby.request('leave_room')).toBe('ok')
+    expect(await hasStorage('424242')).toBe(true)
+    unblock()
+
+    const next = await openRoom(['乙'])
+    expect(next.roomId).toBe('424242')
+    expect(next.sockets[0]!.state).toMatchObject({ host: { name: '乙' }, revision: 1 })
+    advance(WAITING_AUDIT_INTERVAL_MS)
+    next.sockets[0]!.post('toggle_ready', { ready: true })
+    await next.sockets[0]!.untilState('readiness', state => state.host!.isReady)
+    await runRoomAlarm('424242')
+    expect(await next.players[0]!.roomId()).toBe('424242')
+  })
+})
+
+describe('messages about an earlier visit', () => {
+  it('do not touch the current one', async () => {
+    const reports = watchReports()
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    const [, player] = players
+    const before = await reportOf(reports, 2)
+    const membershipId = before.members[1]!
+    expect(await sockets[1]!.request('leave_room')).toBe('ok')
+    advance(ROOM_ACTION_INTERVAL_MS)
+    const socket = await player!.join(roomId)
+    expect(socket.authenticated!.room).toMatchObject({ resumed: false, role: 'opponent' })
+
+    const visit = { instanceId: before.instanceId, membershipId }
+    await roomStub(roomId).releaseMember({ ...visit, isSignedOut: false })
+    expect(await roomStub(roomId).hasMember(visit)).toBe(false)
+    expect(await socket.request('toggle_ready', { ready: true })).toBe('ok')
+    expect(await player!.roomId()).toBe(roomId)
+  })
+
+  it('include those from another instance of the room', async () => {
+    const reports = watchReports()
+    const { roomId, sockets } = await openRoom(['甲'])
+    const { instanceId, members } = await reportOf(reports, 1)
+    const visit = { instanceId: instanceId + 1, membershipId: members[0]! }
+    await roomStub(roomId).releaseMember({ ...visit, isSignedOut: false })
+    expect(await roomStub(roomId).hasMember(visit)).toBe(false)
+    expect(await roomStub(roomId).checkIn({ instanceId: instanceId + 1 })).toBe(false)
+    expect(await roomStub(roomId).checkIn({ instanceId })).toBe(true)
+    expect(await sockets[0]!.request('toggle_ready', { ready: true })).toBe('ok')
+  })
+})
+
+describe('a lost connection', () => {
+  it('keeps the place and the match for a minute', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await startMatch(table)
+    await playMoves(table, [[7, 7]])
+    host!.close()
+    await untilOffline(opponent!, 'host')
+    expect(opponent!.state.status).toBe('playing')
+
+    advance(DISCONNECT_GRACE_MS - 1)
+    const back = await table.players[0]!.enterRoom(table.roomId)
+    expect(back.authenticated!.room).toMatchObject({ resumed: true, role: 'host' })
+    expect(back.state).toMatchObject({ status: 'playing', host: { isOffline: false } })
+    expect(back.state.history).toHaveLength(1)
+    await settle([back, opponent!])
+    const news = '【甲】已重新连接。对局继续！'
+    await opponent!.until('the news', () => opponent!.systemTexts.at(-1) === news)
+
+    // The alarm for the deadline that was met finds nothing to do.
+    advance(DISCONNECT_GRACE_MS)
+    back.post('toggle_ready', { ready: true })
+    await runRoomAlarm(table.roomId)
+    expect(await opponent!.place(8, 8)).toBe('ok')
+    expect(opponent!.state).toMatchObject({ status: 'playing', host: { isOffline: false } })
+  })
+
+  it('ends the visit and the match when the minute is over', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await startMatch(table)
+    host!.close()
+    await untilOffline(opponent!, 'host')
+    advance(DISCONNECT_GRACE_MS)
+    await runRoomAlarm(table.roomId)
+    await opponent!.untilState('the host seat', state => state.self.role === 'host')
+    expect(opponent!.state).toMatchObject({ status: 'waiting', winner: '', matchId: null })
+    expect(opponent!.systemTexts).toContain('【甲】由于掉线超时被移出房间。')
+    expect(await table.players[0]!.roomId()).toBeNull()
+    const lobby = await table.players[0]!.enterLobby()
+    expect(lobby.roomLists[0]).toMatchObject([{ id: table.roomId, playerCount: 1 }])
+  })
+
+  it('cannot be made good after the deadline, however late the alarm is', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await startMatch(table)
+    host!.close()
+    await untilOffline(opponent!, 'host')
+    advance(DISCONNECT_GRACE_MS)
+
+    const late = await table.players[0]!.connect(table.roomId)
+    expect(await late.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(late.frames).toMatchObject([{ data: { code: 'NOT_ROOM_MEMBER' } }])
+    expect(await table.players[0]!.roomId()).toBeNull()
+    await opponent!.untilState('the host seat', state => state.self.role === 'host')
+  })
+
+  it('counts as past its deadline for a request of somebody else, too', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await startMatch(table)
+    host!.close()
+    await untilOffline(opponent!, 'host')
+    advance(DISCONNECT_GRACE_MS)
+    expect(await opponent!.act('resign')).toBe('STALE_STATE')
+    expect(opponent!.state).toMatchObject({ matchId: null, winner: '', self: { role: 'host' } })
+  })
+
+  it('leaves a waiting room and its spectators in place', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲', '乙', '丙'])
+    expect(await sockets[0]!.request('toggle_ready', { ready: true })).toBe('ok')
+    sockets[0]!.close()
+    sockets[2]!.close()
+    await sockets[1]!.untilState(
+      'two offline members',
+      state => state.host!.isOffline && state.spectators[0]!.isOffline
+    )
+    expect(sockets[1]!.state.host!.isReady).toBe(false)
+    const host = await players[0]!.enterRoom(roomId)
+    const spectator = await players[2]!.enterRoom(roomId)
+    expect(host.state.self.role).toBe('host')
+    expect(spectator.state).toMatchObject({ self: { role: 'spectator' }, host: { name: '甲' } })
+  })
+
+  it('is noticed by the audit when no close event ever came', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await startMatch(table)
+    // The next audit is due when the quieter player would have been silent for too long.
+    expect(await alarmTime(table.roomId)).toBe(Date.now() + SOCKET_SILENCE_TIMEOUT_MS)
+    advance(SOCKET_SILENCE_TIMEOUT_MS - 1)
+    expect(await host!.place(7, 7)).toBe('ok')
+    advance(1)
+    await runRoomAlarm(table.roomId)
+    await untilOffline(host!, 'opponent')
+    expect(host!.closed).toBeNull()
+    expect(await opponent!.untilClosed()).toMatchObject({ code: 1001 })
+  })
+})
+
+describe('recovery', () => {
+  it('continues a match after hibernation as if nothing had happened', async () => {
+    const table = await openRoom(['甲', '乙'])
+    await startMatch(table)
+    await playMoves(table, [[7, 7]])
+    await evictDurableObject(roomStub(table.roomId))
+    await playMoves(table, [
+      [8, 8],
+      [7, 8]
+    ])
+    expect(table.sockets[1]!.state.history).toHaveLength(3)
+    expect(table.sockets[1]!.state.host!.isOffline).toBe(false)
+  })
+
+  it('starts the grace period of everyone who did not come back after a crash', async () => {
+    const table = await openRoom(['甲', '乙'])
+    await startMatch(table)
+    await playMoves(table, [[7, 7]])
+    await evictDurableObject(roomStub(table.roomId), { webSockets: 'close' })
+    const host = await table.players[0]!.enterRoom(table.roomId)
+    expect(host.state).toMatchObject({
+      status: 'playing',
+      host: { isOffline: false },
+      opponent: { isOffline: true }
+    })
+    expect(host.state.history).toHaveLength(1)
+    advance(DISCONNECT_GRACE_MS)
+    await runRoomAlarm(table.roomId)
+    await host.untilState('an open seat', state => state.opponent === null)
+  })
+
+  it('finds everything in storage after all objects were aborted', async () => {
+    const table = await openRoom(['甲', '乙', '丙'])
+    await startMatch(table)
+    await playMoves(table, BLACK_WINS.slice(0, 8))
+    await abortAllDurableObjects()
+    const sockets: TestSocket[] = []
+    for (const player of table.players) sockets.push(await player.enterRoom(table.roomId))
+    await settle(sockets)
+    expect(sockets[2]!.state.self.role).toBe('spectator')
+    await playMoves({ ...table, sockets }, BLACK_WINS.slice(8))
+    expect(sockets[2]!.state.winner).toBe('black')
+  })
+
+  it('restores a lost alarm with the first event', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲'])
+    await runInDurableObject(roomStub(roomId), (_, { storage }) => storage.deleteAlarm())
+    await evictDurableObject(roomStub(roomId))
+    expect(await sockets[0]!.request('toggle_ready', { ready: false })).toBe('ok')
+    expect(await alarmTime(roomId)).toBe(Date.now() + WAITING_AUDIT_INTERVAL_MS)
+    expect(await players[0]!.roomId()).toBe(roomId)
+  })
+
+  it('answers an unexpected error, keeps the stored state and logs no message content', async () => {
+    const errors = captureErrors()
+    const { roomId, sockets } = await openRoom(['甲', '乙'])
+    const [host] = sockets
+    const { revision } = host!.state
+    vi.spyOn(crypto, 'randomUUID').mockImplementationOnce(() => {
+      throw new Error('No entropy')
+    })
+    const requestId = newRequestId()
+    expect(await host!.request('toggle_ready', { ready: true }, requestId)).toBe('INTERNAL_ERROR')
+    expect(errors).toHaveBeenCalledOnce()
+    expect(JSON.stringify(errors.mock.calls)).not.toContain(requestId)
+    expect(await host!.request('toggle_ready', { ready: true }, requestId)).toBe('ok')
+    expect(host!.state.revision).toBe(revision + 1)
+    expect(await roomStub(roomId).checkIn({ instanceId: 0 })).toBe(false)
+  })
+})
+
+describe('reports', () => {
+  it('confirm an arrival even if the first answer got lost', async () => {
+    captureErrors()
+    const player = await Player.register('甲')
+    const roomId = await player.createRoom()
+    loseNextReportAnswer()
+    const socket = await player.enterRoom(roomId)
+    advance(PEER_RETRY_DELAY_MS)
+    await runRoomAlarm(roomId)
+    advance(DISCONNECT_GRACE_MS)
+    expect(await runDurableObjectAlarm(lobbyStub())).toBe(true)
+    expect(await player.roomId()).toBe(roomId)
+    expect(await socket.request('toggle_ready', { ready: true })).toBe('ok')
+  })
+
+  it('that were answered late do not wipe a newer room with the same code', async () => {
+    forceRoomCode('424242')
+    const reports = watchReports()
+    const { sockets } = await openRoom(['甲'])
+    await reportOf(reports, 1)
+    const report = holdNextReport()
+    const left = sockets[0]!.request('leave_room')
+    await report.untilHeld()
+
+    // The lobby has already closed the room and may hand out its code again.
+    const next = await openRoom(['乙'])
+    expect(next.roomId).toBe('424242')
+    report.release()
+    expect(await left).toBe('ok')
+    expect(await next.sockets[0]!.request('toggle_ready', { ready: true })).toBe('ok')
+    await evictDurableObject(roomStub('424242'))
+    expect(await next.sockets[0]!.request('toggle_ready', { ready: false })).toBe('ok')
+    expect(await next.players[0]!.roomId()).toBe('424242')
+  })
+
+  it('name a visit that ended while an earlier report was still on its way', async () => {
+    const reports = watchReports()
+    const { roomId, sockets } = await openRoom(['甲', '乙'])
+    await reportOf(reports, 2)
+    const player = await Player.register('丙')
+    await player.reserve(roomId)
+    const report = holdNextReport()
+    const opponentLeft = sockets[1]!.request('leave_room')
+    await report.untilHeld()
+
+    const socket = await player.enterRoom(roomId)
+    const left = socket.request('leave_room')
+    await sockets[0]!.untilState('an empty room', ({ opponent, spectators }) => {
+      return opponent === null && spectators.length === 0
+    })
+    report.release()
+    expect(await opponentLeft).toBe('ok')
+    expect(await left).toBe('ok')
+    // The lobby never heard of the arrival, only of the end.
+    expect(await player.roomId()).toBeNull()
+  })
+
+  it('that the lobby refuses close the room', async () => {
+    const { roomId, sockets } = await openRoom(['甲', '乙'])
+    watchReports().mockReturnValueOnce({ accepted: false, evicted: [] })
+    expect(await sockets[0]!.request('leave_room')).toBe('ok')
+    expect(await sockets[0]!.untilClosed()).toEqual(CLOSE.LEFT_ROOM)
+    expect(await sockets[1]!.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(await hasStorage(roomId)).toBe(false)
+  })
+
+  it('that list somebody without a membership get them evicted', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    await runInDurableObject(lobbyStub(), (_, { storage }) => {
+      storage.sql.exec('DELETE FROM memberships WHERE player_id = ?', players[1]!.playerId)
+    })
+    expect(await sockets[0]!.request('configure_room', { config: { disableChat: true } })).toBe(
+      'ok'
+    )
+    expect(sockets[1]!.closed).toBeNull()
+    const third = await (await Player.register('丙')).join(roomId)
+    expect(await sockets[1]!.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    await third.untilState('an open seat', state => state.opponent === null)
+  })
+})

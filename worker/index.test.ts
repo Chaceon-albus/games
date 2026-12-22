@@ -1,13 +1,25 @@
-import { evictDurableObject, runInDurableObject } from 'cloudflare:test'
+import { MAX_HTTP_BODY_BYTES, TICKET_TTL_MS } from '@shared/gomoku/limits'
+import { reset } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import app from './index'
 import { GomokuLobby } from './lobby/lobby'
+import { captureErrors } from './test/faults'
+import { ORIGIN, Player, post } from './test/players'
 
-const ORIGIN = 'https://games.example'
+const POST_ROUTES = ['register', 'verify', 'ticket', 'logout']
+
+beforeEach(() => reset())
+afterEach(() => vi.restoreAllMocks())
 
 function get(path: string, init?: RequestInit) {
   return exports.default.fetch(new Request(`${ORIGIN}${path}`, init))
+}
+
+async function expectError(response: Response, status: number, code: string): Promise<void> {
+  expect(response.status).toBe(status)
+  expect(response.headers.get('Cache-Control')).toBe('no-store')
+  expect(await response.json()).toEqual({ error: { code, message: expect.any(String) } })
 }
 
 describe('API routes', () => {
@@ -18,22 +30,266 @@ describe('API routes', () => {
     expect(await response.json()).toEqual({ status: 'healthy', message: 'pong' })
   })
 
-  it.each(['/api', '/api/v1/nope', '/ws', '/ws/nope'])(
+  it.each(['/api', '/api/v1/nope', '/api/v1/gomoku/nope', '/ws', '/ws/nope'])(
     'answers %s with a JSON 404, even to a page navigation',
     async path => {
       const response = await get(path, { headers: { 'Sec-Fetch-Mode': 'navigate' } })
-      expect(response.status).toBe(404)
-      expect(response.headers.get('Cache-Control')).toBe('no-store')
-      expect(await response.json()).toMatchObject({ error: { code: 'NOT_FOUND' } })
+      await expectError(response, 404, 'NOT_FOUND')
+      if (path.startsWith('/api')) {
+        await expectError(await get(path, { method: 'POST' }), 404, 'NOT_FOUND')
+      }
     }
   )
 
-  it('refuses a wrong method on a known route', async () => {
-    const response = await get('/api/v1/ping', { method: 'POST' })
-    expect(response.status).toBe(405)
-    expect(response.headers.get('Allow')).toBe('GET, HEAD')
-    expect(response.headers.get('Cache-Control')).toBe('no-store')
-    expect(await response.json()).toMatchObject({ error: { code: 'METHOD_NOT_ALLOWED' } })
+  it.each([
+    ['POST', '/api/v1/ping', 'GET, HEAD'],
+    ['GET', '/api/v1/gomoku/register', 'POST'],
+    ['DELETE', '/api/v1/gomoku/logout', 'POST'],
+    ['POST', '/ws/gomoku', 'GET, HEAD']
+  ])('refuses %s %s', async (method, path, allowed) => {
+    const response = await get(path, { method })
+    expect(response.headers.get('Allow')).toBe(allowed)
+    await expectError(response, 405, 'METHOD_NOT_ALLOWED')
+  })
+
+  it.each(POST_ROUTES)('accept %s from the same origin only', async route => {
+    const player = await Player.register('甲')
+    const url = `${ORIGIN}/api/v1/gomoku/${route}`
+    const foreign = ['https://evil.example', 'http://games.example', `${ORIGIN}:8443`, 'null', '']
+    for (const origin of [undefined, ...foreign]) {
+      const headers = new Headers({ Cookie: player.cookie })
+      if (origin !== undefined) headers.set('Origin', origin)
+      const request = new Request(url, { method: 'POST', headers, body: '{"nickname":"乙"}' })
+      await expectError(await exports.default.fetch(request), 403, 'FORBIDDEN_ORIGIN')
+    }
+    expect(await player.verify()).toMatchObject({ valid: true })
+  })
+
+  it.each(POST_ROUTES)('limit the body of %s', async route => {
+    const body = JSON.stringify({ nickname: 'x'.repeat(MAX_HTTP_BODY_BYTES) })
+    await expectError(await post(route, { body }), 413, 'INVALID_PAYLOAD')
+  })
+
+  it('limit a body whose length is not announced', async () => {
+    const chunk = new TextEncoder().encode('x'.repeat(1024))
+    let count = 0
+    const body = new ReadableStream({
+      pull(controller) {
+        if (count++ > 8) controller.close()
+        else controller.enqueue(chunk)
+      }
+    })
+    const request = new Request(`${ORIGIN}/api/v1/gomoku/register`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN },
+      body
+    })
+    await expectError(await exports.default.fetch(request), 413, 'INVALID_PAYLOAD')
+  })
+
+  it.each([
+    ['register', undefined],
+    ['register', '{'],
+    ['register', {}],
+    ['register', { nickname: 7 }],
+    ['ticket', undefined],
+    ['ticket', { target: 'somewhere' }],
+    ['ticket', { target: 'room' }],
+    ['ticket', { target: 'room', roomId: '12345' }]
+  ])('refuse a malformed body for %s: %j', async (route, body) => {
+    const { cookie } = await Player.register('甲')
+    await expectError(await post(route, { body, cookie }), 400, 'INVALID_PAYLOAD')
+  })
+
+  it('answer with 503 when the lobby cannot be reached, and keep the cookie', async () => {
+    captureErrors()
+    const { cookie } = await Player.register('甲')
+    const unreachable = async () => {
+      throw new Error('The lobby is out of reach')
+    }
+    vi.spyOn(GomokuLobby.prototype, 'register').mockImplementation(unreachable)
+    vi.spyOn(GomokuLobby.prototype, 'verify').mockImplementation(unreachable)
+    vi.spyOn(GomokuLobby.prototype, 'issueTicket').mockImplementation(unreachable)
+    vi.spyOn(GomokuLobby.prototype, 'logout').mockImplementation(unreachable)
+    for (const route of POST_ROUTES) {
+      const response = await post(route, { body: { nickname: '乙', target: 'lobby' }, cookie })
+      expect(response.headers.get('Set-Cookie')).toBeNull()
+      await expectError(response, 503, 'INTERNAL_ERROR')
+    }
+  })
+})
+
+describe('the session', () => {
+  it('lives in a cookie that no script and no other site can use', async () => {
+    const response = await post('register', { body: { nickname: ' 小\u202e明 ' } })
+    expect(response.status).toBe(200)
+    const cookie = response.headers.get('Set-Cookie')!
+    expect(cookie).toMatch(/^gomoku_session=[A-Za-z0-9_-]{43};/)
+    expect(cookie.split('; ').slice(1).toSorted()).toEqual([
+      'HttpOnly',
+      'Max-Age=34560000',
+      'Path=/api/v1/gomoku',
+      'SameSite=Strict',
+      'Secure'
+    ])
+    const body = await response.json()
+    expect(body).toEqual({
+      playerId: expect.stringMatching(/^player_[0-9a-f]{24}$/),
+      nickname: '小明'
+    })
+  })
+
+  it.each([
+    ['http://localhost:5173', 'development', false],
+    ['https://games.example', 'development', true],
+    ['http://games.example', 'preview', true],
+    ['http://games.example', 'production', true]
+  ] as const)('is marked secure or not on %s in %s: %s', async (origin, environment, isSecure) => {
+    const response = await app.request(
+      `${origin}/api/v1/gomoku/register`,
+      { method: 'POST', headers: { Origin: origin }, body: '{"nickname":"甲"}' },
+      { ...env, ENVIRONMENT: environment }
+    )
+    expect(response.headers.get('Set-Cookie')!.includes('; Secure')).toBe(isSecure)
+  })
+
+  it('needs a nickname', async () => {
+    const response = await post('register', { body: { nickname: ' \u202e ' } })
+    expect(response.headers.get('Set-Cookie')).toBeNull()
+    await expectError(response, 400, 'INVALID_NICKNAME')
+  })
+
+  it('is replaced by registering again', async () => {
+    const first = await Player.register('甲')
+    const second = await Player.register('乙', first.cookie)
+    expect(await first.verify()).toEqual({ valid: false })
+    expect(await second.verify()).toEqual({
+      valid: true,
+      playerId: second.playerId,
+      nickname: '乙',
+      roomId: null
+    })
+  })
+
+  it('is verified without ever touching the cookie', async () => {
+    const player = await Player.register('甲')
+    await player.logout()
+    const { cookie } = await Player.register('乙')
+    const unknown = `gomoku_session=${'x'.repeat(43)}`
+    for (const candidate of [cookie, player.cookie, unknown, 'gomoku_session=bad', undefined]) {
+      const response = await post('verify', { cookie: candidate })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Set-Cookie')).toBeNull()
+      expect(await response.json()).toMatchObject({ valid: candidate === cookie })
+    }
+  })
+
+  it('ends with a logout, which can be repeated', async () => {
+    const player = await Player.register('甲')
+    for (let round = 0; round < 2; round++) {
+      const response = await player.logout()
+      expect(response.status).toBe(204)
+      expect(response.headers.get('Set-Cookie')).toMatch(/^gomoku_session=; Max-Age=0; Path=/)
+      expect(await player.verify()).toEqual({ valid: false })
+    }
+    expect((await post('logout')).status).toBe(204)
+  })
+
+  it('is needed for a ticket', async () => {
+    const player = await Player.register('甲')
+    const response = await player.requestTicket({ target: 'lobby' })
+    expect(await response.json()).toEqual({
+      ticket: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+      expiresInMs: TICKET_TTL_MS
+    })
+    expect(response.headers.get('Set-Cookie')).toBeNull()
+    const body = { target: 'lobby' }
+    await expectError(await post('ticket', { body }), 401, 'INVALID_SESSION')
+    await player.logout()
+    const { cookie } = player
+    await expectError(await post('ticket', { body, cookie }), 401, 'INVALID_SESSION')
+    const room = await (
+      await Player.register('乙')
+    ).requestTicket({ target: 'room', roomId: '123456' })
+    await expectError(room, 409, 'NOT_ROOM_MEMBER')
+  })
+
+  it('never shows its token in a response body', async () => {
+    const player = await Player.register('甲')
+    const token = player.cookie.split('=')[1]!
+    for (const route of ['verify', 'ticket']) {
+      const response = await post(route, { body: { target: 'lobby' }, cookie: player.cookie })
+      expect(await response.text()).not.toContain(token)
+    }
+  })
+})
+
+describe('the socket route', () => {
+  const upgrade = (query = '', headers: Record<string, string> = { Origin: ORIGIN }) =>
+    get(`/ws/gomoku${query}`, { headers: { Upgrade: 'websocket', ...headers } })
+
+  it('leads to the lobby or to a room', async () => {
+    for (const query of ['', '?roomId=123456']) {
+      const response = await upgrade(query)
+      expect(response.status).toBe(101)
+      response.webSocket!.accept()
+      response.webSocket!.close()
+    }
+  })
+
+  it('wants an upgrade from the same origin to an existing kind of room', async () => {
+    await expectError(
+      await get('/ws/gomoku', { headers: { Origin: ORIGIN } }),
+      426,
+      'UPGRADE_REQUIRED'
+    )
+    await expectError(await upgrade('', {}), 403, 'FORBIDDEN_ORIGIN')
+    await expectError(
+      await upgrade('', { Origin: 'https://evil.example' }),
+      403,
+      'FORBIDDEN_ORIGIN'
+    )
+    for (const roomId of ['', '12345', '1234567', 'abcdef', '%2e%2e']) {
+      await expectError(await upgrade(`?roomId=${roomId}`), 400, 'INVALID_PAYLOAD')
+    }
+  })
+})
+
+describe('rate limits', () => {
+  /** A binding that has run out for one address, and records whom it was asked about. */
+  function exhausted(address: string) {
+    const keys: string[] = []
+    const limiter: RateLimit = {
+      limit: async ({ key }) => {
+        keys.push(key)
+        return { success: key !== address }
+      }
+    }
+    return { keys, limiter }
+  }
+
+  it.each(['/api/v1/ping', '/api/v1/gomoku/verify', '/api/nope'])('cover %s', async path => {
+    const { keys, limiter } = exhausted('192.0.2.1')
+    const request = (address?: string) =>
+      app.request(
+        `${ORIGIN}${path}`,
+        { headers: address ? { 'CF-Connecting-IP': address } : {} },
+        { ...env, API_LIMITER: limiter }
+      )
+    await expectError(await request('192.0.2.1'), 429, 'RATE_LIMITED')
+    expect((await request('192.0.2.2')).status).not.toBe(429)
+    expect((await request()).status).not.toBe(429)
+    expect(keys).toEqual(['192.0.2.1', '192.0.2.2', 'unknown'])
+  })
+
+  it('cover socket upgrades separately', async () => {
+    const { limiter } = exhausted('192.0.2.1')
+    const response = await app.request(
+      `${ORIGIN}/ws/gomoku`,
+      { headers: { Upgrade: 'websocket', Origin: ORIGIN, 'CF-Connecting-IP': '192.0.2.1' } },
+      { ...env, SOCKET_LIMITER: limiter }
+    )
+    await expectError(response, 429, 'RATE_LIMITED')
   })
 })
 
@@ -61,33 +317,5 @@ describe('page shell', () => {
     const response = await visit(init)
     expect(response.status).toBe(404)
     expect(await response.text()).toBe('Not found')
-  })
-})
-
-describe('Durable Objects', () => {
-  it('are reachable and have SQLite storage', async () => {
-    const lobby = env.GOMOKU_LOBBY.getByName('lobby')
-    const answer = await runInDurableObject(lobby, (instance, state) => {
-      expect(instance).toBeInstanceOf(GomokuLobby)
-      return state.storage.sql.exec<{ answer: number }>('SELECT 42 AS answer').one().answer
-    })
-    expect(answer).toBe(42)
-  })
-
-  it('keep a WebSocket open and answer its heartbeat through hibernation', async () => {
-    const lobby = env.GOMOKU_LOBBY.getByName('lobby')
-    const { webSocket } = await lobby.fetch(ORIGIN, { headers: { Upgrade: 'websocket' } })
-    const socket = webSocket!
-    socket.accept()
-
-    const ping = () =>
-      new Promise(resolve => {
-        socket.addEventListener('message', event => resolve(event.data), { once: true })
-        socket.send('ping')
-      })
-    expect(await ping()).toBe('pong')
-    await evictDurableObject(lobby)
-    expect(await ping()).toBe('pong')
-    socket.close()
   })
 })

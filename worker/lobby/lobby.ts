@@ -1,16 +1,448 @@
-import { DurableObject } from 'cloudflare:workers'
-import { HEARTBEAT_PING, HEARTBEAT_PONG } from '@shared/gomoku/protocol'
+import {
+  MAX_PLAYERS_PER_ROOM,
+  MAX_ROOMS,
+  MAX_SPECTATORS_PER_ROOM,
+  PEER_RETRY_DELAY_MS,
+  RESERVATION_TTL_MS,
+  SESSION_TTL_MS
+} from '@shared/gomoku/limits'
+import {
+  CLOSE,
+  lobbyClientFrameSchema,
+  PROTOCOL_VERSION,
+  type LobbyClientFrame,
+  type ServerFrame,
+  type TicketRequest,
+  type VerifyResponse
+} from '@shared/gomoku/protocol'
+import { AlarmClock } from '../alarm-clock'
+import {
+  getRoom,
+  type PlayerProfile,
+  type Redemption,
+  type RedemptionRefusal,
+  type RoomReport,
+  type RoomReportResult
+} from '../contract'
+import { createCredential, createPlayerId, digestCredential } from '../credentials'
+import { refuse, type Refusal } from '../refusal'
+import { send, SocketObject, type Close, type Connection, type Reply } from '../socket-object'
+import { LobbyStore, type Membership } from './store'
 
-export class GomokuLobby extends DurableObject<Env> {
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env)
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(HEARTBEAT_PING, HEARTBEAT_PONG))
+const MAX_ROOM_MEMBERS = MAX_PLAYERS_PER_ROOM + MAX_SPECTATORS_PER_ROOM
+
+// How many rooms one alarm asks for each purpose. The rest waits for the next alarm.
+const ALARM_BATCH_SIZE = 32
+const MIN_ALARM_DELAY_MS = 1_000
+
+type EnterFrame = Extract<LobbyClientFrame, { action: 'create_room' | 'join_room' }>
+type LeaveFrame = Extract<LobbyClientFrame, { action: 'leave_room' }>
+
+/**
+ * The authority on who a player is and which single room they belong to.
+ *
+ * A membership starts as a reservation, and only a report from its room confirms it. Rooms and
+ * lobby can each miss a message from the other, so whatever is waiting for an answer has a deadline
+ * at which the alarm asks again.
+ */
+export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
+  protected override readonly requestSchema = lobbyClientFrameSchema
+  protected override readonly configAction = 'create_room'
+
+  private readonly clock = new AlarmClock(this.ctx)
+  private readonly store = new LobbyStore(this.ctx.storage)
+  /** The room list as the sockets know it. */
+  private roomList = this.renderRoomList()
+
+  // Calls from the Worker
+
+  /** Starts a session and ends the previous one of the same browser. */
+  async register(
+    nickname: string,
+    previousToken: string | null
+  ): Promise<PlayerProfile & { token: string }> {
+    const token = createCredential()
+    const tokenHash = await digestCredential(token)
+    this.prepare()
+    const now = Date.now()
+    const player = { playerId: createPlayerId(), nickname }
+    this.store.addSession(tokenHash, player, now)
+    this.clock.schedule(now + SESSION_TTL_MS)
+    if (previousToken) await this.logout(previousToken)
+    return { ...player, token }
   }
 
-  // TODO: Authentication and every lobby action. No route leads here until they exist.
-  override fetch(): Response {
-    const { 0: client, 1: server } = new WebSocketPair()
-    this.ctx.acceptWebSocket(server)
-    return new Response(null, { status: 101, webSocket: client })
+  async verify(token: string): Promise<VerifyResponse> {
+    const tokenHash = await digestCredential(token)
+    this.prepare()
+    const player = this.store.useSession(tokenHash, Date.now())
+    if (!player) return { valid: false }
+    const membership = this.store.findMembership(player.playerId)
+    const roomId = membership && membership.state !== 'releasing' ? membership.roomId : null
+    return { valid: true, ...player, roomId }
+  }
+
+  async issueTicket(
+    token: string,
+    target: TicketRequest
+  ): Promise<{ ok: true; ticket: string } | Refusal<'INVALID_SESSION' | 'NOT_ROOM_MEMBER'>> {
+    const ticket = createCredential()
+    const [tokenHash, ticketHash] = await Promise.all([
+      digestCredential(token),
+      digestCredential(ticket)
+    ])
+    this.prepare()
+    const now = Date.now()
+    return this.store.transaction(() => {
+      const player = this.store.useSession(tokenHash, now)
+      if (!player) return refuse('INVALID_SESSION', 'No valid session')
+      let membershipId: string | null = null
+      if (target.target === 'room') {
+        const membership = this.store.findMembership(player.playerId)
+        if (membership?.roomId !== target.roomId || membership.state === 'releasing') {
+          return refuse('NOT_ROOM_MEMBER', 'Not a member of this room')
+        }
+        membershipId = membership.membershipId
+      }
+      this.store.addTicket(ticketHash, player.playerId, membershipId, now)
+      return { ok: true, ticket }
+    })
+  }
+
+  /** Ends a session. Does nothing for a token that has none. */
+  async logout(token: string): Promise<void> {
+    const tokenHash = await digestCredential(token)
+    this.prepare()
+    const player = this.store.useSession(tokenHash, Date.now())
+    if (!player) return
+    const membership = this.store.transaction(() => {
+      this.store.deleteSession(player.playerId)
+      return this.startRelease(player.playerId)
+    })
+    this.closeSockets(player.playerId, CLOSE.SESSION_REVOKED)
+    // The session is over even if the room cannot be told now. The alarm will try again.
+    if (membership) await this.release(membership)
+  }
+
+  // Calls from rooms. None of them waits for a room in turn.
+
+  async redeemRoomTicket(ticket: string, roomId: string): Promise<Redemption | RedemptionRefusal> {
+    const ticketHash = await digestCredential(ticket)
+    this.prepare()
+    const now = Date.now()
+    return this.store.transaction(() => {
+      const redeemed = this.store.takeTicket(ticketHash, now)
+      const player = redeemed && this.store.findPlayer(redeemed.playerId)
+      if (!redeemed?.membershipId || !player) {
+        return refuse('INVALID_TICKET', 'Unknown, used or expired ticket')
+      }
+      const membership = this.store.findMembership(player.playerId)
+      if (!membership || membership.membershipId !== redeemed.membershipId) {
+        return refuse('NOT_ROOM_MEMBER', 'This visit has ended')
+      }
+      if (membership.roomId !== roomId) {
+        return refuse('INVALID_TICKET', 'This ticket is for another room')
+      }
+      const { membershipId, state } = membership
+      if (state === 'releasing') return refuse('NOT_ROOM_MEMBER', 'This visit has ended')
+      if (state === 'reserved') {
+        // The room now needs time to confirm.
+        this.store.updateMembership(membership, state, now + RESERVATION_TTL_MS)
+      }
+      const { instanceId, name, config, reportSequence } = this.store.findRoom(roomId)!
+      return {
+        ok: true,
+        player,
+        membershipId,
+        state,
+        room: { instanceId, name, config, reportSequence }
+      }
+    })
+  }
+
+  /** Never creates a membership: only the lobby decides who belongs to a room. */
+  reportRoom(report: RoomReport): RoomReportResult {
+    this.prepare()
+    const result = this.store.transaction(() => this.applyReport(report))
+    this.publishRoomList()
+    return result
+  }
+
+  private applyReport(report: RoomReport): RoomReportResult {
+    const { roomId, instanceId, sequence, closed, summary } = report
+    const room = this.store.findRoom(roomId)
+    if (room?.instanceId !== instanceId) return { accepted: false, evicted: [] }
+    // A late duplicate. An equal sequence is a retry whose first answer may have got lost.
+    if (sequence < room.reportSequence) return { accepted: true, evicted: [] }
+    if (closed) {
+      this.store.deleteRoom(instanceId)
+      return { accepted: true, evicted: [] }
+    }
+
+    const members = new Set(report.members)
+    const released = new Set(report.released)
+    const evicted = new Set(report.members)
+    const ended: Membership[] = []
+    for (const membership of this.store.findMembershipsOf(instanceId)) {
+      const { membershipId, state } = membership
+      const isPresent = members.has(membershipId)
+      if (released.has(membershipId) || (state === 'confirmed' && !isPresent)) {
+        ended.push(membership)
+      } else if (isPresent && state !== 'releasing') {
+        evicted.delete(membershipId)
+        if (state === 'reserved') this.store.updateMembership(membership, 'confirmed', null)
+      }
+    }
+    this.store.applySummary(instanceId, sequence, summary, Date.now())
+    this.store.deleteMemberships(ended)
+    return { accepted: true, evicted: [...evicted] }
+  }
+
+  // Sockets
+
+  protected override async authenticate(
+    ws: WebSocket,
+    connectionId: string,
+    ticket: string
+  ): Promise<void> {
+    const ticketHash = await digestCredential(ticket)
+    if (!this.isAuthenticating(ws)) return
+    const redeemed = this.store.takeTicket(ticketHash, Date.now())
+    const player = redeemed && this.store.findPlayer(redeemed.playerId)
+    if (!player || redeemed.membershipId !== null) {
+      const refusal = refuse('INVALID_TICKET', 'Unknown, used or expired ticket')
+      return this.reject(ws, CLOSE.UNAUTHORIZED, refusal)
+    }
+    const { playerId, nickname } = player
+    this.closeSockets(playerId, CLOSE.SESSION_REPLACED)
+    this.establish(ws, connectionId, { playerId })
+    send(ws, {
+      type: 'authenticated',
+      data: { protocolVersion: PROTOCOL_VERSION, connectionId, playerId, nickname, room: null }
+    })
+    send(ws, this.roomList)
+  }
+
+  /** A superseded socket is closed at once, so every established one is current. */
+  protected override isCurrent(): boolean {
+    return true
+  }
+
+  protected override handleRequest(
+    ws: WebSocket,
+    { playerId }: Connection,
+    frame: LobbyClientFrame
+  ): Reply | Promise<Reply> {
+    const completed = this.store.findCompleted(playerId, frame)
+    if (completed) return { ok: true, roomId: completed.roomId ?? undefined }
+    if (this.limiter.checkAction(playerId, frame, Date.now()) === 'refused') {
+      return refuse('RATE_LIMITED', 'Too soon after the last such action')
+    }
+    switch (frame.action) {
+      case 'list_rooms':
+        send(ws, this.roomList)
+        return { ok: true }
+      case 'leave_room':
+        return this.leaveRoom(playerId, frame)
+      case 'create_room':
+      case 'join_room':
+        return this.enterRoom(playerId, frame)
+    }
+  }
+
+  private async enterRoom(playerId: string, frame: EnterFrame): Promise<Reply> {
+    const previous = this.store.findMembership(playerId)
+    if (previous?.state === 'releasing') await this.release(previous)
+    // Anything may have happened in the meantime, so everything is checked here.
+    return this.store.transaction(() => this.reserve(playerId, frame))
+  }
+
+  /** Reserves a place for the player, which their arrival in the room will confirm. */
+  private reserve(playerId: string, frame: EnterFrame): Reply {
+    const completed = this.store.findCompleted(playerId, frame)
+    if (completed) return { ok: true, roomId: completed.roomId ?? undefined }
+    const player = this.store.findPlayer(playerId)
+    if (!player) return refuse('INVALID_SESSION', 'The session has ended')
+
+    const now = Date.now()
+    const expiresAt = now + RESERVATION_TTL_MS
+    const membership = this.store.findMembership(playerId)
+    let roomId: string
+    if (membership?.state === 'releasing') {
+      return refuse('ROOM_UNAVAILABLE', 'The previous room cannot be left at the moment')
+    } else if (membership) {
+      if (frame.action === 'create_room' || frame.data.roomId !== membership.roomId) {
+        return refuse('ALREADY_IN_ROOM', 'Already in a room')
+      }
+      roomId = membership.roomId
+      if (membership.state === 'reserved') {
+        this.store.updateMembership(membership, 'reserved', expiresAt)
+      }
+    } else if (frame.action === 'create_room') {
+      if (this.store.countRooms() >= MAX_ROOMS) {
+        return refuse('ROOM_LIMIT_REACHED', 'Too many rooms')
+      }
+      const { name, config } = frame.data
+      const room = this.store.addRoom(name, config, player.nickname, now)
+      roomId = room.roomId
+      this.store.addMembership(playerId, room, expiresAt)
+    } else {
+      const room = this.store.findRoom(frame.data.roomId)
+      if (!room?.isListed) return refuse('ROOM_NOT_FOUND', 'No such room')
+      if (this.store.findMembershipsOf(room.instanceId).length >= MAX_ROOM_MEMBERS) {
+        return refuse('ROOM_CAPACITY_REACHED', 'The room is full')
+      }
+      roomId = room.roomId
+      this.store.addMembership(playerId, room, expiresAt)
+    }
+    this.store.addCompleted(playerId, frame, roomId, now)
+    this.clock.schedule(expiresAt)
+    return { ok: true, roomId }
+  }
+
+  /** The way out for a player whose way into the room failed. Usually the room itself is asked. */
+  private async leaveRoom(playerId: string, frame: LeaveFrame): Promise<Reply> {
+    const membership = this.startRelease(playerId)
+    if (!membership) return refuse('NOT_ROOM_MEMBER', 'Not in a room')
+    if (!(await this.release(membership))) {
+      return refuse('ROOM_UNAVAILABLE', 'The room cannot be left at the moment')
+    }
+    this.store.transaction(() => {
+      // The same request can have been sent twice, and the session can have ended.
+      if (!this.store.findPlayer(playerId) || this.store.findCompleted(playerId, frame)) return
+      this.store.addCompleted(playerId, frame, null, Date.now())
+    })
+    return { ok: true }
+  }
+
+  private closeSockets(playerId: string, close: Close): void {
+    for (const { ws, connection } of this.openSockets()) {
+      if (connection.playerId === playerId) this.disconnect(ws, close)
+    }
+  }
+
+  private renderRoomList(): string {
+    const rooms = this.store.listRooms()
+    return JSON.stringify({ type: 'room_list', data: rooms } satisfies ServerFrame)
+  }
+
+  private publishRoomList(): void {
+    const roomList = this.renderRoomList()
+    if (roomList === this.roomList) return
+    this.roomList = roomList
+    for (const { ws } of this.openSockets()) send(ws, roomList)
+  }
+
+  // Memberships that wait for an answer from their room
+
+  /** Ends a visit as far as the lobby is concerned. The room is told next, by `release`. */
+  private startRelease(playerId: string): Membership | null {
+    const membership = this.store.findMembership(playerId)
+    if (!membership || membership.state === 'releasing') return membership
+    const expiresAt = Date.now() + PEER_RETRY_DELAY_MS
+    this.store.updateMembership(membership, 'releasing', expiresAt)
+    this.clock.schedule(expiresAt)
+    return { ...membership, state: 'releasing', expiresAt }
+  }
+
+  /** Tells the room. The place counts as taken until that has worked. */
+  private async release(membership: Membership): Promise<boolean> {
+    const { playerId, roomId, instanceId, membershipId } = membership
+    const isSignedOut = this.store.findPlayer(playerId) === null
+    try {
+      await getRoom(this.env, roomId).releaseMember({ instanceId, membershipId, isSignedOut })
+    } catch (error) {
+      this.postpone(membership, error)
+      return false
+    }
+    this.store.transaction(() => this.store.deleteMemberships([membership]))
+    this.publishRoomList()
+    return true
+  }
+
+  /** The room may have admitted the player while the lobby missed the report, so it has to ask. */
+  private async reconcile(membership: Membership): Promise<void> {
+    const { roomId, instanceId, membershipId } = membership
+    let isMember: boolean
+    try {
+      isMember = await getRoom(this.env, roomId).hasMember({ instanceId, membershipId })
+    } catch (error) {
+      return this.postpone(membership, error)
+    }
+    this.store.transaction(() => {
+      if (!this.store.isUnchanged(membership)) return
+      if (isMember) this.store.updateMembership(membership, 'confirmed', null)
+      else this.store.deleteMemberships([membership])
+    })
+    this.publishRoomList()
+  }
+
+  private postpone(membership: Membership, error: unknown): void {
+    this.fail('Call to a room', error)
+    if (!this.store.isUnchanged(membership)) return
+    const expiresAt = Date.now() + PEER_RETRY_DELAY_MS
+    this.store.updateMembership(membership, membership.state, expiresAt)
+    this.clock.schedule(expiresAt)
+  }
+
+  // Upkeep
+
+  protected override handleStart(): void {
+    // An alarm can get lost, for example while the daily quota is used up.
+    if (!this.clock.isSet) this.scheduleAlarm()
+  }
+
+  override async alarm(): Promise<void> {
+    this.clock.clear()
+    try {
+      this.prepare()
+      const now = Date.now()
+      this.sweep(now)
+      await Promise.all([
+        ...this.store
+          .findDueMemberships(now, ALARM_BATCH_SIZE)
+          .map(due => (due.state === 'releasing' ? this.release(due) : this.reconcile(due))),
+        ...this.store.findSilentRooms(now, ALARM_BATCH_SIZE).map(room => this.checkSilent(room))
+      ])
+      this.scheduleAlarm()
+    } catch (error) {
+      this.fail('Alarm', error)
+      this.clock.schedule(Date.now() + PEER_RETRY_DELAY_MS)
+    }
+  }
+
+  private scheduleAlarm(): void {
+    const deadline = this.store.nextDeadline()
+    if (deadline !== null) {
+      this.clock.schedule(Math.max(deadline, Date.now() + MIN_ALARM_DELAY_MS))
+    }
+  }
+
+  private sweep(now: number): void {
+    const idlePlayers = this.store.transaction(() => {
+      this.store.deleteExpiredTickets(now)
+      const playerIds = this.store.findIdlePlayers(now)
+      for (const playerId of playerIds) this.store.deleteSession(playerId)
+      return playerIds
+    })
+    for (const playerId of idlePlayers) this.closeSockets(playerId, CLOSE.SESSION_REVOKED)
+  }
+
+  /**
+   * A room that lost its alarm and has no visitors would stay listed for ever. Asking it is an event
+   * that makes it look after itself again.
+   */
+  private async checkSilent(
+    room: ReturnType<LobbyStore['findSilentRooms']>[number]
+  ): Promise<void> {
+    let isAlive = true
+    try {
+      isAlive = await getRoom(this.env, room.roomId).checkIn({ instanceId: room.instanceId })
+    } catch (error) {
+      // Counts as a sign of life. The next check follows in a few hours.
+      this.fail('Call to a silent room', error)
+    }
+    this.store.transaction(() => this.store.settleSilentRoom(room, isAlive, Date.now()))
+    this.publishRoomList()
   }
 }

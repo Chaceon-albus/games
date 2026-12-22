@@ -31,6 +31,8 @@ export const CREDENTIAL_BYTES = 32
 export const TICKET_TTL_MS = 30 * SECOND
 export const SESSION_TTL_MS = 7 * DAY
 export const SESSION_REFRESH_INTERVAL_MS = HOUR
+// The most a browser accepts. The server alone decides when a session expires.
+export const SESSION_COOKIE_MAX_AGE_SECONDS = (400 * DAY) / SECOND
 
 // Sockets, server side
 export const AUTHENTICATION_TIMEOUT_MS = 10 * SECOND
@@ -39,8 +41,12 @@ export const SOCKET_SILENCE_TIMEOUT_MS = 150 * SECOND
 // Membership and presence
 export const RESERVATION_TTL_MS = MINUTE
 export const DISCONNECT_GRACE_MS = MINUTE
-export const PLAYING_AUDIT_INTERVAL_MS = MINUTE
+
+// Upkeep of the Durable Objects. Every alarm costs a request and a written row of the daily free quota.
+export const MIN_AUDIT_INTERVAL_MS = MINUTE
 export const WAITING_AUDIT_INTERVAL_MS = 5 * MINUTE
+export const ROOM_CHECK_IN_INTERVAL_MS = 6 * HOUR
+export const PEER_RETRY_DELAY_MS = 30 * SECOND
 
 // Per-player flood control
 export const FRAME_BUCKET_CAPACITY = 20
