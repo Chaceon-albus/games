@@ -1,0 +1,55 @@
+import { cn } from '@/lib/utils'
+import { useGomokuClient, useGomokuState } from './client/react'
+import type { ConnectionState, GomokuClient } from './client/types'
+
+interface Notice {
+  text: string
+  action?: { label: string; run: (client: GomokuClient) => void }
+  /** Usually over within a moment, so it only appears when it is not. */
+  isBrief?: boolean
+}
+
+const resume = (client: GomokuClient) => client.resume()
+
+const NOTICES: Record<ConnectionState['status'], Notice | null> = {
+  idle: null,
+  synced: null,
+  connecting: { text: '正在连接…', isBrief: true },
+  waiting: { text: '连接已断开，正在自动重试', action: { label: '立即重试', run: resume } },
+  replaced: {
+    text: '您已在另一个页面打开游戏，本页已暂停',
+    action: { label: '在此页继续', run: resume }
+  },
+  outdated: {
+    text: '游戏已更新，刷新后即可继续',
+    action: { label: '刷新页面', run: () => location.reload() }
+  }
+}
+
+/**
+ * One slim bar while the connection is not healthy. The layout keeps its place free, so it moves
+ * nothing when it appears.
+ */
+export function ConnectionNotice({ className }: { className?: string }) {
+  const client = useGomokuClient()
+  const notice = useGomokuState(state => NOTICES[state.connection.status])
+
+  return (
+    <div role="status" className={cn('connection-notice', className)}>
+      {notice && (
+        <div className="connection-notice-bar" data-brief={notice.isBrief || undefined}>
+          <span>{notice.text}</span>
+          {notice.action && (
+            <button
+              type="button"
+              className="h-10 shrink-0 px-2 font-medium text-primary underline-offset-4 hover:underline"
+              onClick={() => notice.action?.run(client)}
+            >
+              {notice.action.label}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,4 +1,5 @@
 import type { RouteObject } from 'react-router'
+import { loadGomokuPage } from '@/games/gomoku/load'
 import { CatalogPage } from '@/pages/catalog'
 import { NotFoundPage } from '@/pages/not-found'
 
@@ -7,7 +8,7 @@ export const routes: RouteObject[] = [
   { path: '/', Component: CatalogPage },
   {
     path: '/gomoku',
-    lazy: async () => ({ Component: (await import('@/games/gomoku/page')).GomokuPage }),
+    lazy: async () => ({ Component: (await loadGomokuPage()).GomokuPage }),
     // Shown while the chunk loads on a direct visit
     HydrateFallback: () => null
   },

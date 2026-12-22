@@ -6,6 +6,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Crystal Games</title>
     <meta name="description" content="来盘昆特牌吧，不是昆特牌也行……" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- --background of both themes in src/index.css -->
+    <meta name="theme-color" content="#e9e6de" data-light="#e9e6de" data-dark="#1e1b18" />
+    <script>
+      // Runs before the first paint, so that a dark theme never starts with a bright flash.
+      // src/lib/theme.ts applies every later change in the same way.
+      ;(() => {
+        let theme = null
+        try {
+          theme = localStorage.getItem('theme')
+        } catch {}
+        const isDark =
+          theme === 'dark' ||
+          (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.classList.toggle('dark', isDark)
+        const meta = document.querySelector('meta[name="theme-color"]')
+        meta.content = isDark ? meta.dataset.dark : meta.dataset.light
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -1,0 +1,61 @@
+import type { Coord, Move, StoneColor } from '@shared/gomoku/protocol'
+import { memo } from 'react'
+import { BoardCells } from './board-cells'
+import { BoardPicture } from './board-picture'
+import { COLUMN_NAMES, ROW_NAMES } from './coordinates'
+import './board.css'
+
+interface BoardProps {
+  board: (StoneColor | null)[][]
+  moves: Move[]
+  winningLine: Coord[]
+  pendingMove: Move | null
+  draft: Move | null
+  playColor: StoneColor | null
+  onChoose: (coord: Coord) => void
+}
+
+export const Board = memo(function Board({
+  board,
+  moves,
+  winningLine,
+  pendingMove,
+  draft,
+  playColor,
+  onChoose
+}: BoardProps) {
+  return (
+    <div className="board">
+      <div className="board-wood">
+        <BoardPicture
+          moves={moves}
+          winningLine={winningLine}
+          pendingMove={pendingMove}
+          draft={draft}
+        />
+        <BoardCells
+          board={board}
+          lastMove={moves.at(-1) ?? null}
+          winningLine={winningLine}
+          pendingMove={pendingMove}
+          draft={draft}
+          playColor={playColor}
+          onChoose={onChoose}
+        />
+      </div>
+      <Labels names={ROW_NAMES} className="board-rows" />
+      <Labels names={COLUMN_NAMES} className="board-columns" />
+    </div>
+  )
+})
+
+/** For the eye only. Every cell carries its own name for screen readers. */
+function Labels({ names, className }: { names: string[]; className: string }) {
+  return (
+    <div aria-hidden className={`board-labels ${className}`}>
+      {names.map(name => (
+        <span key={name}>{name}</span>
+      ))}
+    </div>
+  )
+}

@@ -1,0 +1,20 @@
+.stone-disc {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid;
+  border-radius: 50%;
+}
+.stone-disc[data-color='black'] {
+  border-color: var(--disc-black-rim);
+  background: var(--disc-black);
+}
+.stone-disc[data-color='white'] {
+  border-color: var(--disc-white-rim);
+  background: radial-gradient(circle at 36% 30%, var(--stone-white-lit), var(--stone-white) 80%);
+}
+.stone-disc[data-color='none'] {
+  border-color: var(--input);
+  border-style: dashed;
+}

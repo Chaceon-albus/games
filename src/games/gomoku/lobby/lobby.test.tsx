@@ -1,0 +1,151 @@
+import { screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { ME, SYNCED } from '@/test/fake-gomoku-client'
+import { renderGomoku } from '@/test/render-gomoku'
+import type { LobbyRoom } from '@shared/gomoku/protocol'
+import type { ActionResult, GomokuState } from '../client/types'
+
+const room = (id: string, changes: Partial<LobbyRoom> = {}): LobbyRoom => ({
+  id,
+  name: `房间 ${id}`,
+  status: 'waiting',
+  creatorName: '小红',
+  playerCount: 1,
+  spectatorCount: 0,
+  maxPlayers: 2,
+  maxSpectators: 256,
+  ...changes
+})
+
+const renderLobby = (rooms: LobbyRoom[] | null, changes: Partial<GomokuState> = {}) =>
+  renderGomoku({
+    phase: 'lobby',
+    connection: SYNCED,
+    player: { playerId: ME.id, nickname: ME.name },
+    rooms,
+    ...changes
+  })
+
+const button = (name: string) => screen.getByRole('button', { name })
+const roomNames = () =>
+  screen.getAllByRole('listitem').map(item => /房间 \d+/.exec(item.textContent)?.[0])
+
+describe('Lobby', () => {
+  it('creates a room named after its host, or as the host likes', async () => {
+    const { client, user } = renderLobby([])
+    await user.click(button('创建房间'))
+    await user.type(screen.getByRole('textbox', { name: /^房间名称/ }), '周末练手{Enter}')
+    expect(client.calls).toEqual([
+      ['createRoom', '小明的房间'],
+      ['createRoom', '周末练手']
+    ])
+  })
+
+  it('points out a room name that is too long', async () => {
+    const { client, user } = renderLobby([])
+    const field = screen.getByRole('textbox', { name: /^房间名称/ })
+    await user.type(field, `${'长'.repeat(21)}{Enter}`)
+    expect(field).toHaveAccessibleDescription('房间名称最多 20 个汉字或 40 个字母')
+    expect(client.calls).toEqual([])
+  })
+
+  it('offers a seat, a place to watch, or neither', async () => {
+    const { client, user } = renderLobby([
+      room('100001', { status: 'playing', playerCount: 2 }),
+      room('100002', { playerCount: 2, spectatorCount: 256 }),
+      room('100003')
+    ])
+    // Rooms that wait for an opponent come first.
+    expect(roomNames()).toEqual(['房间 100003', '房间 100001', '房间 100002'])
+
+    await user.click(button('加入 房间 100003'))
+    await user.click(button('观战 房间 100001'))
+    await user.click(button('已满员 房间 100002'))
+    expect(client.calls).toEqual([
+      ['joinRoom', '100003'],
+      ['joinRoom', '100001']
+    ])
+  })
+
+  it('finds a room by name, host or number once there are many', async () => {
+    const many = Array.from({ length: 12 }, (_, index) => room(String(100_010 + index)))
+    const { user, update } = renderLobby(many.slice(0, 3))
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+
+    update({ rooms: [...many, room('200000', { creatorName: '阿远' })] })
+    const search = screen.getByRole('searchbox')
+    await user.type(search, '阿远')
+    expect(roomNames()).toEqual(['房间 200000'])
+    await user.clear(search)
+    await user.type(search, '100015')
+    expect(roomNames()).toEqual(['房间 100015'])
+  })
+
+  it('tells an empty lobby from one that is still loading', () => {
+    const { update } = renderLobby(null)
+    expect(screen.getByText('正在获取房间列表…')).toBeInTheDocument()
+    update({ rooms: [] })
+    expect(screen.getByText(/^大厅里还没有房间/)).toBeInTheDocument()
+  })
+
+  it('confirms a refresh', async () => {
+    const { client, user } = renderLobby([room('100001')])
+    await user.click(button('刷新列表'))
+    expect(client.calls).toEqual([['refreshRooms']])
+    expect(await screen.findByText('已刷新，共 1 个房间')).toBeInTheDocument()
+  })
+
+  it('waits while a room is being entered, which can be cancelled', async () => {
+    const { client, user } = renderLobby([room('100001')], { enteringRoomId: '100001' })
+    await user.click(button('加入 房间 100001'))
+    await user.click(button('创建房间'))
+    expect(client.calls).toEqual([])
+
+    await user.click(button('取消'))
+    expect(client.calls).toEqual([['leaveRoom']])
+  })
+
+  it.each([
+    ['joining', 'joinRoom', '加入 房间 100001'],
+    ['creating', 'createRoom', '创建房间']
+  ] as const)('does not report %s a room as failed when the player cancels it', async (...row) => {
+    const [, action, label] = row
+    const { client, user } = renderLobby([room('100001')])
+    const entry = Promise.withResolvers<ActionResult>()
+    vi.spyOn(client, action).mockImplementation(() => {
+      client.set({ enteringRoomId: '100001' })
+      return entry.promise
+    })
+    vi.spyOn(client, 'leaveRoom').mockImplementation(() => {
+      client.set({ enteringRoomId: null })
+      entry.resolve({ ok: false, code: 'CANCELLED' })
+      return Promise.resolve({ ok: true })
+    })
+
+    await user.click(button(label))
+    await user.click(button('取消'))
+    expect(screen.queryByText('正在进入房间…')).not.toBeInTheDocument()
+
+    // Toasts appear with a delay. Once a later one is there, an earlier one would be too.
+    await user.click(button('刷新列表'))
+    await screen.findByText('已刷新，共 1 个房间')
+    const notices = screen.getByRole('region', { name: /^Notifications/ })
+    expect(within(notices).getAllByRole('listitem')).toHaveLength(1)
+  })
+
+  it('blocks everything that needs a connection while there is none', async () => {
+    const { client, user } = renderLobby([room('100001')], {
+      connection: { status: 'waiting', attempt: 1, retryAt: null }
+    })
+    await user.click(button('加入 房间 100001'))
+    await user.click(button('创建房间'))
+    await user.click(button('刷新列表'))
+    expect(client.calls).toEqual([])
+  })
+
+  it('signs out', async () => {
+    const { client, user } = renderLobby([])
+    await user.click(button('退出登录'))
+    expect(client.calls).toEqual([['signOut']])
+  })
+})
