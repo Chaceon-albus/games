@@ -31,8 +31,8 @@ export interface GomokuState {
   connection: ConnectionState
   player: { playerId: string; nickname: string } | null
   rooms: LobbyRoom[] | null // null until the first list arrives
-  enteringRoomId: string | null // the lobby stays on screen until the room's first snapshot
-  room: RoomStateView | null // last snapshot, kept on screen while reconnecting
+  enteringRoomId: string | null // the player has a place there, but its first snapshot is not in yet
+  room: RoomStateView | null // last snapshot, kept while reconnecting unless another tab was here
   chat: ChatMessage[] // capped at 200
   pendingMove: Coord | null // optimistic stone, not yet confirmed
   pendingActions: ReadonlySet<ClientAction>

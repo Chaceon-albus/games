@@ -1745,6 +1745,182 @@ describe('several tabs', () => {
       expect(leaving.result).toEqual(failed('TIMEOUT'))
       expect(sentActions()).toEqual([])
     })
+
+    // The room does not answer at once in these, so that what is on the page meanwhile can be seen.
+    describe('goes on like a page that has just been loaded', () => {
+      const NOTHING_OF_A_ROOM = {
+        room: null,
+        chat: [],
+        pendingMove: null,
+        retractReadyAt: null,
+        pendingActions: new Set()
+      }
+
+      it.each([
+        ['the player was in the waiting room', false],
+        ['they were about to leave it', true]
+      ])('when %s', async (_, isLeaving) => {
+        const { client, state, events } = await inRoom(waiting())
+        push('chat_message', chatLine('a'))
+        server.isOnline = false
+        server.socket.drop()
+        const leaving = isLeaving ? track(client.leaveRoom()) : null
+        await settle()
+        // Until verify has answered, the page only knows that it cannot be sure.
+        expect(state()).toMatchObject({ phase: 'room', room: waiting() })
+        visitAndLeave(ROOM)
+        server.isOnline = true
+        comeOnline()
+        await settle()
+        if (leaving) expect(leaving.result).toEqual(failed('TIMEOUT'))
+        expect(state()).toMatchObject({
+          ...NOTHING_OF_A_ROOM,
+          phase: 'starting',
+          connection: { status: 'connecting' },
+          enteringRoomId: ROOM
+        })
+
+        server.socket.drop()
+        expect(state()).toMatchObject({
+          ...NOTHING_OF_A_ROOM,
+          phase: 'lobby',
+          connection: { status: 'waiting' },
+          enteringRoomId: ROOM
+        })
+
+        comeOnline()
+        await serveRoom(playing())
+        expect(state()).toMatchObject({ phase: 'room', room: playing(), enteringRoomId: null })
+        expect(events).toEqual([])
+        expect(sentActions()).toEqual([])
+      })
+
+      it('when they were in a match', async () => {
+        const { client, state, events } = await inRoom()
+        const retracting = track(client.requestRetract())
+        await ack(lastFrame())
+        expect(retracting.result).toEqual(OK)
+        const placing = track(client.placeStone({ row: 8, col: 8 }))
+        expect(state()).toMatchObject({ pendingMove: { row: 8, col: 8 } })
+        expect(state().retractReadyAt).not.toBeNull()
+        server.socket.drop()
+        visitAndLeave(ROOM)
+        await pass(500)
+        expect(placing.result).toEqual(failed('TIMEOUT'))
+        expect(state()).toMatchObject({ ...NOTHING_OF_A_ROOM, phase: 'starting' })
+
+        // The stone and the end of the match belong to the time that this page has missed.
+        const ended = resigned(withStone(playing(), 8, 8))
+        await serveRoom(ended)
+        expect(state()).toMatchObject({ phase: 'room', room: ended })
+        expect(events).toEqual([])
+      })
+
+      it('when somebody else has signed in and entered the room', async () => {
+        const { state } = await inRoom()
+        server.socket.drop()
+        visitAndLeave(null)
+        server.session = { ...HONG, roomId: ROOM }
+        await pass(500)
+        expect(state()).toMatchObject({
+          ...NOTHING_OF_A_ROOM,
+          phase: 'starting',
+          player: HONG,
+          enteringRoomId: ROOM
+        })
+      })
+
+      /** The lobby has accepted a join, but the room has not answered yet. */
+      async function joining() {
+        const harness = await inLobby()
+        const join = track(harness.client.joinRoom(ROOM))
+        server.session!.roomId = ROOM
+        await ack(lastFrame(), ROOM)
+        server.socket.drop()
+        expect(join.result).toBe('pending')
+        return { ...harness, join }
+      }
+
+      it('when the lobby had let them into the room, so that this is no entry any more', async () => {
+        const { client, state, events, join } = await joining()
+        visitAndLeave(ROOM)
+        await pass(500)
+        expect(join.result).toEqual(OK)
+        const inTheLobby = { ...NOTHING_OF_A_ROOM, phase: 'lobby', enteringRoomId: ROOM }
+        expect(state()).toMatchObject({ ...inTheLobby, connection: { status: 'connecting' } })
+        server.socket.drop()
+        expect(state()).toMatchObject({ ...inTheLobby, connection: { status: 'waiting' } })
+
+        comeOnline()
+        await serveRoom(playing())
+        expect(state()).toMatchObject({ phase: 'room', room: playing(), enteringRoomId: null })
+        expect(events).toEqual([])
+
+        // From there on, leaving is an operation of its own.
+        void client.leaveRoom()
+        expect(sentActions()).toEqual(['join_room', 'leave_room'])
+      })
+
+      it('and lets them leave while the room is out of reach', async () => {
+        const { client, state } = await inRoom(waiting())
+        server.socket.drop()
+        visitAndLeave(ROOM)
+        await pass(500)
+        server.socket.drop()
+        const leaving = track(client.leaveRoom())
+        await serveLobby()
+        await ack(lastFrame())
+        expect(leaving.result).toEqual(OK)
+        expect(state()).toMatchObject({ phase: 'lobby', enteringRoomId: null })
+      })
+
+      it('and tells them if that room turns them away after all', async () => {
+        const { state, events, join } = await joining()
+        visitAndLeave(ROOM)
+        await pass(500)
+        server.session!.roomId = null
+        server.socket.drop(4004)
+        await pass(2_000)
+        expect(join.result).toEqual(OK)
+        expect(state()).toMatchObject({ phase: 'lobby', enteringRoomId: null })
+        expect(events).toEqual([{ type: 'room_lost', code: 'ROOM_UNAVAILABLE' }])
+      })
+
+      it('and fails an entry if the player is in another room by now', async () => {
+        const { state, join } = await joining()
+        visitAndLeave(OTHER_ROOM)
+        await pass(500)
+        expect(join.result).toEqual(failed('ALREADY_IN_ROOM'))
+        expect(state()).toMatchObject({ phase: 'lobby', enteringRoomId: OTHER_ROOM })
+        expect(state().pendingActions.size).toBe(0)
+      })
+    })
+
+    it('does not give the reason of an earlier visit for the end of the last one', async () => {
+      const { events } = await inRoom()
+      server.socket.drop(4004)
+      visitAndLeave(null)
+      await pass(500)
+      await serveLobby()
+      expect(events).toEqual([{ type: 'room_lost', code: null }])
+    })
+  })
+
+  it.each([
+    ['lost', undefined],
+    ['turned away', 4001]
+  ])('keeps the board when it was only %s and no other tab was there', async (_, closeCode) => {
+    const { state } = await inRoom()
+    push('chat_message', chatLine('a'))
+    const { room } = state()
+    server.socket.drop(closeCode)
+    await pass(500)
+    const kept = { phase: 'room', enteringRoomId: null, chat: [chatLine('a')] }
+    expect(state()).toMatchObject({ ...kept, connection: { status: 'connecting' } })
+    expect(state().room).toBe(room)
+    server.socket.drop()
+    expect(state()).toMatchObject({ ...kept, connection: { status: 'waiting' } })
+    expect(state().room).toBe(room)
   })
 
   it.each([
@@ -2016,7 +2192,9 @@ describe('another player behind the cookie', () => {
     const joining = track(client.joinRoom(ROOM))
     server.session = { ...HONG, roomId: null }
     server.socket.drop(4001)
+    expect(state().rooms).toEqual(LIST)
     await pass(500)
+    expect(state().rooms).toBeNull()
     await serveLobby(HONG)
     expect(joining.result).toEqual(failed('NOT_CONNECTED'))
     expect(frames()).toEqual([])

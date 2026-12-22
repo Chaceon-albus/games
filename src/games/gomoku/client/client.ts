@@ -671,11 +671,13 @@ class Client implements GomokuClient {
 
   /**
    * Another tab may have moved the player. Even the same room can be another visit by now, for which
-   * neither the unanswered requests nor a departure were meant.
+   * neither the unanswered requests nor a departure were meant. What the page shows stays until verify
+   * has answered, see #headFor().
    */
   #distrustState(): void {
     this.#mustVerify = true
     this.#isVisitInDoubt = true
+    this.#refusal = null
     this.#connection.failRequests('TIMEOUT')
   }
 
@@ -684,13 +686,14 @@ class Client implements GomokuClient {
    * may then reach the server in the name of the new one. Returns false after such a change.
    */
   #identify({ playerId, nickname }: { playerId: string; nickname: string }): boolean {
-    const { player, phase } = this.#state
+    const { player } = this.#state
     if (player?.playerId === playerId) return true
     if (player) {
       this.#connection.failRequests('TIMEOUT')
       this.#abandonCalls('NOT_CONNECTED')
       this.#refusal = null
-      this.#set({ ...OUTSIDE_ROOM, rooms: null, phase: phase === 'room' ? 'lobby' : phase })
+      this.#forgetRoom(null)
+      this.#set({ rooms: null })
     }
     this.#set({ player: { playerId, nickname } })
     return player === null
@@ -718,23 +721,33 @@ class Client implements GomokuClient {
     this.#refusal = null
   }
 
-  /** The player holds a place in this room. The page stays as it is until the room answers. */
+  /**
+   * The player holds a place in this room. If the page shows that room already, it stays on the screen
+   * until the room answers. After a doubt it does not, as it may show an earlier visit: a match can be
+   * running by now in what looks like a waiting room, and leaving that one asks no question.
+   */
   #headFor(roomId: string): void {
     this.#aim({ target: 'room', roomId })
     const entry = this.#entry
     if (entry && entry.roomId !== null && entry.roomId !== roomId) {
       this.#finishEntry(failure('ALREADY_IN_ROOM'))
+    } else if (entry && this.#isVisitInDoubt) {
+      // They have the place they asked for. Leaving it is no longer the same as calling off an entry.
+      this.#finishEntry(OK)
     } else if (entry) {
       entry.roomId = roomId
       entry.isAccepted = true
     }
-    const { room, phase } = this.#state
-    if (room?.id === roomId) return
-    this.#set({
-      ...OUTSIDE_ROOM,
-      enteringRoomId: roomId,
-      phase: phase === 'room' ? 'lobby' : phase
-    })
+    if (this.#state.room?.id !== roomId || this.#isVisitInDoubt) this.#forgetRoom(roomId)
+  }
+
+  /**
+   * Goes on as if the page had just been loaded. A page that showed a room does not turn into the
+   * lobby for the moment that it usually takes to get to the next one.
+   */
+  #forgetRoom(enteringRoomId: string | null): void {
+    const { phase } = this.#state
+    this.#set({ ...OUTSIDE_ROOM, enteringRoomId, phase: phase === 'room' ? 'starting' : phase })
   }
 
   /** The player is in no room. Settles whatever was waiting for one. */
@@ -813,7 +826,7 @@ class Client implements GomokuClient {
       current.retryAt === next.retryAt
     if (!isSame) this.#set({ connection: next })
 
-    // The blank first screen is for the first attempt only. When the player's room is out of reach,
+    // The nearly blank screen is for a single attempt only. When the player's room is out of reach,
     // the lobby shows what is going on and offers a way out.
     const { phase, player } = this.#state
     const hasFailed = status === 'waiting' || this.#halted !== null
