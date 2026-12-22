@@ -44,24 +44,23 @@
   overflow: visible;
 }
 
-.board-stone,
-.board-draft {
+.board-picture .stone {
   transition: opacity 140ms ease-out;
 }
 @starting-style {
-  .board-stone,
-  .board-draft {
+  .board-picture .stone {
     opacity: 0;
   }
 }
-.board-stone-pending {
+/* These come after the starting style and override it: the player's own stone is there at once. */
+.board-picture .stone[data-state='draft'] {
+  opacity: 0.7;
+}
+.board-picture .stone[data-state='pending'] {
   opacity: 0.75;
 }
-.board-stone-faded {
-  opacity: 0.55;
-}
-.board-draft {
-  opacity: 0.7;
+.board-picture .stone[data-state='faded'] {
+  opacity: 0.6;
 }
 .board-guides {
   opacity: 0.6;
@@ -94,17 +93,28 @@
   border-radius: 3px;
 }
 
-/* The stone under the pointer is pure CSS, so that moving across the board renders nothing. */
-.board-cell:not([aria-disabled='true'])::before {
+/* The stone under the pointer is pure CSS, so that moving across the board renders nothing. A point
+   that has been chosen already shows one. */
+.board-cell:not([aria-disabled='true'], [data-draft])::before {
   position: absolute;
-  inset: 6%;
+  inset: 4%;
   border-radius: 50%;
-  background: var(--stone-black);
+  background: radial-gradient(
+    64% 64% at 42% 39%,
+    var(--stone-black-lit),
+    var(--stone-black) 50%,
+    var(--stone-black-edge)
+  );
   opacity: 0;
   content: '';
 }
 .board-cells[data-play-color='white'] .board-cell::before {
-  background: var(--stone-white);
+  background: radial-gradient(
+    64% 64% at 42% 39%,
+    var(--stone-white-lit),
+    var(--stone-white) 50%,
+    var(--stone-white-edge)
+  );
 }
 .board-cell:focus-visible::before {
   opacity: 0.45;

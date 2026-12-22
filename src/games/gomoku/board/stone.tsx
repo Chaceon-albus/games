@@ -1,61 +1,39 @@
-import type { StoneColor } from '@shared/gomoku/protocol'
-import { useId, type ReactNode } from 'react'
+import type { Move, StoneColor } from '@shared/gomoku/protocol'
+import { Fragment, useId } from 'react'
 import { cn } from '@/lib/utils'
+import { compareCoords } from './coordinates'
+import { shapeOf, StoneShapes } from './stone-shapes'
 import './stone.css'
 
-/** The gradients that light the stones of one drawing. */
-export interface StonePaint {
-  defs: ReactNode
-  fill: Record<StoneColor | 'shadow', string>
+export interface PlacedStone extends Move {
+  /** Chosen, sent to the server, or outside the winning line. Other stones simply lie there. */
+  state?: 'draft' | 'pending' | 'faded'
 }
 
-export function useStonePaint(): StonePaint {
+/** Stones on a drawing where one unit is one cell of the board. */
+export function Stones({ stones }: { stones: PlacedStone[] }) {
   const id = useId()
-  return {
-    defs: (
-      <defs>
-        {(['black', 'white'] as const).map(color => (
-          <radialGradient key={color} id={`${id}${color}`} cx="0.36" cy="0.3" r="0.8">
-            <stop offset="0" stopColor={`var(--stone-${color}-lit)`} />
-            <stop offset="1" stopColor={`var(--stone-${color})`} />
-          </radialGradient>
-        ))}
-        <radialGradient id={`${id}shadow`}>
-          <stop offset="0.8" stopColor="var(--stone-shadow)" />
-          <stop offset="1" stopColor="var(--stone-shadow)" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-    ),
-    fill: { black: `url(#${id}black)`, white: `url(#${id}white)`, shadow: `url(#${id}shadow)` }
-  }
-}
-
-/** A stone on a drawing where one unit is one cell of the board. */
-export function Stone({
-  x,
-  y,
-  color,
-  paint,
-  className
-}: {
-  x: number
-  y: number
-  color: StoneColor
-  paint: StonePaint
-  className?: string
-}) {
   return (
-    <g className={className}>
-      <circle cx={x + 0.02} cy={y + 0.05} r={0.5} fill={paint.fill.shadow} />
-      <circle
-        cx={x}
-        cy={y}
-        r={0.44}
-        fill={paint.fill[color]}
-        stroke={`var(--stone-${color}-rim)`}
-        strokeWidth={0.02}
-      />
-    </g>
+    <>
+      <StoneShapes id={id} />
+      {/* Shadows only fall to the right and down, where the next stones in reading order cover them. */}
+      {stones.toSorted(compareCoords).map(stone => {
+        const [x, y] = [stone.col + 0.5, stone.row + 0.5]
+        return (
+          <Fragment key={`${x} ${y}`}>
+            {/* Neither the grid nor those shadows show through. A larger disc would show as a rim. */}
+            {stone.state === 'faded' && <circle cx={x} cy={y} r={0.455} fill="var(--board)" />}
+            <use
+              href={`#${id}${shapeOf(stone)}`}
+              x={x}
+              y={y}
+              className="stone"
+              data-state={stone.state}
+            />
+          </Fragment>
+        )
+      })}
+    </>
   )
 }
 

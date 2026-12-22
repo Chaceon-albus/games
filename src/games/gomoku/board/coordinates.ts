@@ -16,6 +16,11 @@ export function coordName({ row, col }: Coord): string {
   return `${COLUMN_NAMES[col]}${ROW_NAMES[row]}`
 }
 
+/** Sorts points into reading order, row by row from the top left. */
+export function compareCoords(a: Coord, b: Coord): number {
+  return a.row - b.row || a.col - b.col
+}
+
 export function isSameCoord(a: Coord | null, b: Coord | null): boolean {
   return a !== null && b !== null && a.row === b.row && a.col === b.col
 }

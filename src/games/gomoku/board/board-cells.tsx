@@ -102,6 +102,7 @@ export function BoardCells({
                 col={col}
                 label={labelOf({ row, col })}
                 isPlayable={playColor !== null && board[row][col] === null}
+                isDraft={isSameCoord(draft, { row, col })}
                 isTabStop={tabStop.row === row && tabStop.col === col}
               />
             ))}
@@ -117,8 +118,9 @@ const Cell = memo(function Cell({
   col,
   label,
   isPlayable,
+  isDraft,
   isTabStop
-}: Coord & { label: string; isPlayable: boolean; isTabStop: boolean }) {
+}: Coord & { label: string; isPlayable: boolean; isDraft: boolean; isTabStop: boolean }) {
   return (
     <div role="gridcell" className="contents">
       <button
@@ -127,6 +129,7 @@ const Cell = memo(function Cell({
         data-cell={`${row} ${col}`}
         aria-label={label}
         aria-disabled={!isPlayable}
+        data-draft={isDraft || undefined}
         tabIndex={isTabStop ? 0 : -1}
       />
     </div>

@@ -10,21 +10,29 @@ import { Board } from './board'
 const at = (row: number, col: number): Coord => ({ row, col })
 
 function renderBoard(points: Coord[], props: Partial<ComponentProps<typeof Board>> = {}) {
-  const room = matchRoom(points)
   const onChoose = vi.fn<(coord: Coord) => void>()
-  render(
-    <Board
-      board={deriveGameView(room).board}
-      moves={room.history}
-      winningLine={[]}
-      pendingMove={null}
-      draft={null}
-      playColor="black"
-      onChoose={onChoose}
-      {...props}
-    />
-  )
-  return { onChoose, user: userEvent.setup() }
+  const boardWith = (points: Coord[], props: Partial<ComponentProps<typeof Board>>) => {
+    const room = matchRoom(points)
+    return (
+      <Board
+        board={deriveGameView(room).board}
+        moves={room.history}
+        winningLine={[]}
+        pendingMove={null}
+        draft={null}
+        playColor="black"
+        onChoose={onChoose}
+        {...props}
+      />
+    )
+  }
+  const { container, rerender } = render(boardWith(points, props))
+  return {
+    onChoose,
+    user: userEvent.setup(),
+    update: (...args: Parameters<typeof boardWith>) => rerender(boardWith(...args)),
+    stones: () => Array.from(container.querySelectorAll('.stone'))
+  }
 }
 
 const cell = (name: string | RegExp) => screen.getByRole('button', { name })
@@ -48,6 +56,52 @@ describe('Board', () => {
     expect(cell('H8，黑子，最后一手，五子连珠')).toBeInTheDocument()
     expect(cell('A15，正在落子')).toBeInTheDocument()
     expect(cell('B15，空，已选中，再按一次落子')).toBeInTheDocument()
+  })
+
+  it('draws the stones in reading order, so that none lies in the shadow of another', () => {
+    const { stones } = renderBoard([at(7, 7), at(6, 8), at(8, 0)], {
+      pendingMove: { ...at(7, 6), player: 'white' },
+      draft: { ...at(6, 9), player: 'white' }
+    })
+
+    const points = stones().map(stone => [stone.getAttribute('y'), stone.getAttribute('x')])
+    expect(points).toEqual([
+      ['6.5', '8.5'],
+      ['6.5', '9.5'],
+      ['7.5', '6.5'],
+      ['7.5', '7.5'],
+      ['8.5', '0.5']
+    ])
+  })
+
+  it('lets no shadow of another stone show through a faded one', () => {
+    const { stones } = renderBoard([at(6, 7), at(7, 7)], { winningLine: [at(6, 7)] })
+
+    const [winning, faded] = stones()
+    const disc = faded.previousElementSibling
+    expect(disc?.tagName).toBe('circle')
+    expect(disc?.previousElementSibling).toBe(winning)
+  })
+
+  it('keeps the element of a stone from the choice of its point to the end of the match', () => {
+    const before = [at(9, 9), at(5, 5)]
+    const chosen: Move = { ...at(7, 7), player: 'black' }
+    const { stones, update } = renderBoard(before, { draft: chosen })
+    const stone = stones()[1]
+    expect(stone).toHaveAttribute('data-state', 'draft')
+
+    update(before, { pendingMove: chosen })
+    expect(stones()[1]).toBe(stone)
+    expect(stone).toHaveAttribute('data-state', 'pending')
+
+    update([...before, chosen], {})
+    expect(stones()[1]).toBe(stone)
+    expect(stone).not.toHaveAttribute('data-state')
+
+    // One more stone before it in the drawing
+    update([...before, chosen, at(5, 6)], { winningLine: [at(9, 9)] })
+    expect(stones()[2]).toBe(stone)
+    expect(stone).toHaveAttribute('data-state', 'faded')
   })
 
   it('reports the point that was clicked', async () => {

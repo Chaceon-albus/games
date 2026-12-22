@@ -5,14 +5,24 @@
   height: 1.5rem;
   border: 1px solid;
   border-radius: 50%;
+  background-origin: border-box;
 }
 .stone-disc[data-color='black'] {
   border-color: var(--disc-black-rim);
-  background: var(--disc-black);
+  background-image:
+    radial-gradient(38% 24% at 37% 29%, var(--stone-black-sheen), transparent),
+    radial-gradient(64% 64% at 42% 39%, var(--disc-black-lit), var(--disc-black-edge));
 }
 .stone-disc[data-color='white'] {
   border-color: var(--disc-white-rim);
-  background: radial-gradient(circle at 36% 30%, var(--stone-white-lit), var(--stone-white) 80%);
+  background-image:
+    radial-gradient(38% 24% at 37% 29%, var(--stone-white-sheen), transparent),
+    radial-gradient(
+      64% 64% at 42% 39%,
+      var(--stone-white-lit),
+      var(--stone-white) 50%,
+      var(--stone-white-edge)
+    );
 }
 .stone-disc[data-color='none'] {
   border-color: var(--input);

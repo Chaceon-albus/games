@@ -45,21 +45,30 @@
   --board-edge: oklch(0.7 0.055 74);
   --board-line: oklch(0.505 0.04 68);
   --board-focus: oklch(0.42 0.055 170);
-  --stone-black-lit: oklch(0.375 0.008 70);
-  --stone-black: oklch(0.275 0.008 70);
-  --stone-black-rim: oklch(0.255 0.008 70);
-  --stone-white-lit: oklch(0.958 0.009 92);
-  --stone-white: oklch(0.925 0.013 88);
-  --stone-white-rim: oklch(0.63 0.03 78);
-  --stone-shadow: oklch(0.42 0.05 65 / 0.34);
+  --stone-black-lit: oklch(0.345 0.008 72);
+  --stone-black: oklch(0.295 0.008 70);
+  --stone-black-edge: oklch(0.19 0.008 70);
+  /* Any stronger, and the winning line would no longer stand out where it crosses the sheen. */
+  --stone-black-sheen: oklch(0.68 0.012 85 / 0.4);
+  /* Light that the wood reflects onto the lower edge */
+  --stone-black-glow: oklch(0.52 0.04 68 / 0.42);
+  --stone-white-lit: oklch(0.96 0.009 92);
+  --stone-white: oklch(0.945 0.011 90);
+  --stone-white-edge: oklch(0.8 0.025 78);
+  --stone-white-sheen: oklch(0.978 0.006 95 / 0.9);
+  --stone-white-rim: oklch(0.5 0.05 68 / 0.72);
+  --stone-white-grain: oklch(0.7 0.05 82 / 0.12);
+  --stone-contact: oklch(0.27 0.04 58 / 0.48);
+  --stone-shadow: oklch(0.33 0.05 60 / 0.32);
   --mark-on-black: oklch(0.7 0.115 36);
   --mark-on-white: oklch(0.51 0.125 32);
   --win-on-black: oklch(0.76 0.065 168);
   --win-on-white: oklch(0.45 0.06 170);
   /* What keeps a stone recognisable away from the board */
-  --disc-black: oklch(0.275 0.008 70);
-  --disc-black-rim: oklch(0.275 0.008 70);
-  --disc-white-rim: oklch(0.6 0.016 85);
+  --disc-black-lit: oklch(0.345 0.008 72);
+  --disc-black-edge: oklch(0.2 0.008 70);
+  --disc-black-rim: oklch(0.2 0.008 70);
+  --disc-white-rim: oklch(0.595 0.016 85);
 }
 
 .dark {
@@ -95,19 +104,26 @@
   --board-edge: oklch(0.45 0.036 70);
   --board-line: oklch(0.385 0.028 68);
   --board-focus: oklch(0.9 0.03 160);
-  --stone-black-lit: oklch(0.31 0.007 70);
-  --stone-black: oklch(0.255 0.007 70);
-  --stone-black-rim: oklch(0.385 0.01 70);
-  --stone-white-lit: oklch(0.875 0.012 88);
-  --stone-white: oklch(0.845 0.014 86);
-  --stone-white-rim: oklch(0.7 0.02 80);
-  --stone-shadow: oklch(0.25 0.03 65 / 0.42);
+  --stone-black-lit: oklch(0.298 0.007 72);
+  --stone-black: oklch(0.256 0.007 70);
+  --stone-black-edge: oklch(0.172 0.007 70);
+  --stone-black-sheen: oklch(0.58 0.01 80 / 0.4);
+  --stone-black-glow: oklch(0.52 0.03 68 / 0.6);
+  --stone-white-lit: oklch(0.87 0.011 90);
+  --stone-white: oklch(0.853 0.013 88);
+  --stone-white-edge: oklch(0.7 0.026 76);
+  --stone-white-sheen: oklch(0.9 0.009 92 / 0.85);
+  --stone-white-rim: oklch(0.36 0.035 66 / 0.72);
+  --stone-white-grain: oklch(0.6 0.045 80 / 0.12);
+  --stone-contact: oklch(0.17 0.022 58 / 0.55);
+  --stone-shadow: oklch(0.19 0.028 60 / 0.42);
   --mark-on-black: oklch(0.7 0.11 36);
   --mark-on-white: oklch(0.48 0.12 32);
   --win-on-black: oklch(0.74 0.06 168);
   --win-on-white: oklch(0.42 0.06 170);
-  --disc-black: oklch(0.165 0.006 70);
-  --disc-black-rim: oklch(0.57 0.01 75);
+  --disc-black-lit: oklch(0.24 0.006 72);
+  --disc-black-edge: oklch(0.15 0.006 70);
+  --disc-black-rim: oklch(0.575 0.01 75);
   --disc-white-rim: oklch(0.7 0.02 80);
 }
 
