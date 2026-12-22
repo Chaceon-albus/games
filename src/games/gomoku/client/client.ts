@@ -39,7 +39,7 @@ import {
 import { watchPage } from '@/lib/realtime/page'
 import type { Reply } from '@/lib/realtime/pending-requests'
 import { createRandomId } from '@/lib/realtime/random-id'
-import { TabOwnership } from '@/lib/realtime/tab-ownership'
+import { TabOwnership, type Ownership } from '@/lib/realtime/tab-ownership'
 import { createGomokuApi, type GomokuApi } from './api'
 import { readServerFrame } from './server-frame'
 import { describeChanges } from './snapshot-events'
@@ -139,6 +139,11 @@ class Client implements GomokuClient {
   #halted: 'replaced' | 'outdated' | null = null
   #target = LOBBY
   #mustVerify = true
+  /**
+   * Another tab may have had the session, so the room that verify names next can be another visit. A
+   * room that turns the player away is no reason for this doubt, or they could never leave it.
+   */
+  #isVisitInDoubt = false
   #entry: Entry | null = null
   #departure: Departure | null = null
   readonly #calls = new Set<Call>()
@@ -280,9 +285,11 @@ class Client implements GomokuClient {
   signOut(): Promise<ActionResult> {
     if (!this.#run) return refuse('NOT_CONNECTED')
     if (this.#state.phase === 'signed-out') return Promise.resolve(OK)
-    // The tabs share one cookie, so this would end the session that another tab is using.
-    if (this.#halted === 'replaced' || !this.#checkOwnership()) return refuse('NOT_CONNECTED')
-    this.#logout ??= this.#logOut(this.#run.controller.signal)
+    if (this.#logout) return this.#logout
+    // The tabs share one cookie. The session behind it can be in use in another tab, or belong to
+    // another player than the one on this page.
+    if (this.#halted === 'replaced' || !this.#isUpToDate()) return refuse('NOT_CONNECTED')
+    this.#logout = this.#logOut(this.#run.controller.signal)
     return this.#logout
   }
 
@@ -321,6 +328,7 @@ class Client implements GomokuClient {
     this.#halted = null
     this.#target = LOBBY
     this.#mustVerify = true
+    this.#isVisitInDoubt = false
     this.#refusal = null
     this.#set({ ...INITIAL_STATE, phase })
   }
@@ -422,6 +430,8 @@ class Client implements GomokuClient {
   }
 
   async #sendLeave(departure: Departure): Promise<void> {
+    // A room ends the visit of this socket, but the lobby ends whatever visit the player is on.
+    if (this.#target.target === 'lobby' && !this.#isUpToDate()) return
     departure.isSent = true
     // Never repeated as such. If the connection breaks, the next one is asked anew.
     const reply = await this.#request({ action: 'leave_room' }, { survivesReconnect: false })
@@ -597,7 +607,7 @@ class Client implements GomokuClient {
   // Finding the way
 
   async #prepare(signal: AbortSignal): Promise<Destination | RetryPace> {
-    if (!this.#checkOwnership()) return 'soon'
+    if (this.#checkOwnership() === 'taken') return 'soon'
     // The lobby ends whatever visit the player is on when it is told to leave, so that has to be
     // known to be the one they want to end.
     if (this.#mustVerify || this.#departure) {
@@ -611,6 +621,7 @@ class Client implements GomokuClient {
       this.#mustVerify = false
       this.#identify(session.data)
       this.#locate(session.data.roomId)
+      this.#isVisitInDoubt = false
     }
 
     const target = this.#target
@@ -622,11 +633,7 @@ class Client implements GomokuClient {
       return paceAfter(answer.code)
     }
     // Another tab may have opened while the ticket was on its way, and may even have closed again.
-    if (!this.#checkOwnership()) return 'soon'
-    if (this.#mustVerify) {
-      this.#connection.connect()
-      return 'soon'
-    }
+    if (!this.#isUpToDate()) return 'soon'
 
     this.#serverError = null
     const authentication: AuthenticateFrame = {
@@ -637,27 +644,39 @@ class Client implements GomokuClient {
     return { url: this.#socketUrl + query, firstFrame: JSON.stringify(authentication) }
   }
 
-  /** Returns false, and stops, if another tab uses the session now. */
-  #checkOwnership(): boolean {
+  /**
+   * Has to be asked right before anything that would hit the wrong player or the wrong visit if this
+   * page has missed something. If it may have, it finds out at once.
+   */
+  #isUpToDate(): boolean {
+    const ownership = this.#checkOwnership()
+    if (ownership === 'taken') return false
+    // Starting over would only put off the answer, unless the claim has just turned out to be gone:
+    // then the attempt under way may have been answered before the other tab did something.
+    const isFindingOut = ownership === 'kept' && this.#connection.status === 'connecting'
+    if (this.#mustVerify && !isFindingOut && !this.#halted) this.#connection.connect()
+    return !this.#mustVerify
+  }
+
+  /** Stops if another tab uses the session now, and claims it if it is vacant. */
+  #checkOwnership(): Ownership {
     const ownership = this.#ownership.check()
     if (ownership === 'taken') this.#halt('replaced', 'NOT_CONNECTED')
     if (ownership === 'vacant') {
       this.#ownership.claim()
       this.#distrustState()
     }
-    return ownership !== 'taken'
+    return ownership
   }
 
   /**
    * Another tab may have moved the player. Even the same room can be another visit by now, for which
-   * the unanswered requests were not meant.
+   * neither the unanswered requests nor a departure were meant.
    */
   #distrustState(): void {
     this.#mustVerify = true
+    this.#isVisitInDoubt = true
     this.#connection.failRequests('TIMEOUT')
-    // Nobody can tell any more whether the room that verify names is the one whose creation was
-    // cancelled. This keeps the player in it.
-    if (this.#departure?.roomId === null) this.#departure.failure = 'TIMEOUT'
   }
 
   /**
@@ -688,7 +707,7 @@ class Client implements GomokuClient {
       this.#headFor(roomId)
     } else {
       const isInThatRoom = departure.roomId === null || departure.roomId === roomId
-      const { failure: code } = departure
+      const code = departure.failure ?? (this.#isVisitInDoubt ? 'TIMEOUT' : null)
       if (isInThatRoom && !code) {
         this.#aim(LOBBY)
       } else {

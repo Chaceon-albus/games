@@ -131,6 +131,8 @@ function frames(socket = server.socket): SentFrame[] {
 }
 
 const actions = (socket = server.socket) => frames(socket).map(({ action }) => action)
+/** On any socket so far. */
+const sentActions = () => server.sockets.flatMap(socket => actions(socket))
 const lastFrame = () => frames().at(-1)!
 
 async function ack(frame: SentFrame, roomId?: string) {
@@ -453,9 +455,19 @@ describe('the session', () => {
     expect(state().phase).toBe('lobby')
     expect(signingOut.result).toBe('pending')
 
+    // Whatever has happened since, another click waits for the same reply.
+    useOtherTab()
+    closeOtherTab()
+    const again = track(client.signOut())
+    await settle()
+    expect(again.result).toBe('pending')
+    expect(state().connection.status).toBe('idle')
+
     reply(new Response(null, { status: 204 }))
     await settle()
     expect(signingOut.result).toEqual(OK)
+    expect(again.result).toEqual(OK)
+    expect(server.calls.filter(call => call === 'logout')).toHaveLength(1)
     expect(state().phase).toBe('signed-out')
     expect(events).toEqual([])
   })
@@ -988,6 +1000,16 @@ describe('leaving a room', () => {
     server.socket.drop()
     const leaving = track(client.leaveRoom())
     // No waiting for the next attempt to reach the room.
+    await serveLobby()
+    await ack(lastFrame())
+    expect(leaving.result).toEqual(OK)
+    expect(state().phase).toBe('lobby')
+  })
+
+  it('works although the room turns the player away and verify still names it', async () => {
+    const { client, state } = await inRoom()
+    server.socket.drop(4004)
+    const leaving = track(client.leaveRoom())
     await serveLobby()
     await ack(lastFrame())
     expect(leaving.result).toEqual(OK)
@@ -1637,7 +1659,113 @@ describe('several tabs', () => {
       expect(state().room?.id).toBe(roomId ?? undefined)
       expect(frames()).toEqual([])
     })
+
+    it('leaves it to the player whether to leave the same room, as that can be another visit', async () => {
+      const { client, state } = await inRoom(waiting())
+      server.isOnline = false
+      server.socket.drop()
+      const leaving = track(client.leaveRoom())
+      await settle()
+      visitAndLeave(ROOM)
+      server.isOnline = true
+      comeOnline()
+      await serveRoom(playing())
+      expect(leaving.result).toEqual(failed('TIMEOUT'))
+      expect(sentActions()).toEqual([])
+      expect(state()).toMatchObject({ phase: 'room', pendingActions: new Set() })
+
+      // Now they have seen it, so this time they mean it.
+      server.socket.drop()
+      const leavingAgain = track(client.leaveRoom())
+      await serveLobby()
+      await ack(lastFrame())
+      expect(leavingAgain.result).toEqual(OK)
+      expect(sentActions()).toEqual(['leave_room'])
+    })
+
+    it('has no doubts left after a new registration', async () => {
+      const { client, state } = await inLobby()
+      server.socket.drop()
+      useOtherTab()
+      closeOtherTab()
+      server.session = null
+      await pass(500)
+      expect(state().phase).toBe('signed-out')
+
+      const player = { playerId: REGISTERED_ID, nickname: '小明' }
+      await client.register('小明')
+      await serveLobby(player)
+      void client.joinRoom(ROOM)
+      server.session!.roomId = ROOM
+      await ack(lastFrame(), ROOM)
+      server.socket.drop()
+      const leaving = track(client.leaveRoom())
+      await serveLobby(player)
+      await ack(lastFrame())
+      expect(leaving.result).toEqual(OK)
+      expect(sentActions()).toEqual(['join_room', 'leave_room'])
+    })
+
+    it('leaves no other visit either when that happens on the way to the lobby', async () => {
+      const { client, state } = await inRoom(waiting())
+      server.socket.drop()
+      const leaving = track(client.leaveRoom())
+      await settle()
+      visitAndLeave(ROOM)
+      await serveLobby()
+      await serveRoom(playing())
+      expect(leaving.result).toEqual(failed('TIMEOUT'))
+      expect(sentActions()).toEqual([])
+      expect(state().phase).toBe('room')
+    })
+
+    it.each([
+      [
+        'its first attempt to find out has failed',
+        async () => {
+          server.isOnline = false
+          server.socket.drop()
+          visitAndLeave(ROOM)
+          await pass(500)
+          server.isOnline = true
+        }
+      ],
+      [
+        'the player has just taken the session back',
+        (client: GomokuClient) => {
+          server.socket.drop(4002)
+          client.resume()
+        }
+      ]
+    ])('leaves no visit that the player has not seen yet when %s', async (_, begin) => {
+      const { client } = await inRoom(waiting())
+      await begin(client)
+      const leaving = track(client.leaveRoom())
+      await serveRoom(playing())
+      expect(leaving.result).toEqual(failed('TIMEOUT'))
+      expect(sentActions()).toEqual([])
+    })
   })
+
+  it.each([
+    ['is still open', () => {}, 'NOT_CONNECTED', 'replaced'],
+    ['has closed again', closeOtherTab, 'TIMEOUT', 'connecting']
+  ] as const)(
+    'cancels no join that another tab has completed when that tab %s',
+    async (_, end, code, status) => {
+      const { client, state } = await inLobby()
+      void client.joinRoom(ROOM)
+      const leaving = track(client.leaveRoom())
+      // The other tab has gone straight to the room, so the lobby keeps this socket.
+      useOtherTab()
+      end()
+      server.session!.roomId = ROOM
+      await ack(lastFrame(), ROOM)
+      expect(leaving.result).toEqual(failed(code))
+      expect(sentActions()).toEqual(['join_room'])
+      expect(state().connection.status).toBe(status)
+    }
+  )
 
   describe('and the session that another one uses', () => {
     it('is not ended by signing out in a tab that has been replaced', async () => {
@@ -1663,12 +1791,80 @@ describe('several tabs', () => {
       expect(owner()).toBe('other-tab')
     })
 
-    it('can be ended here once the other tab has closed', async () => {
+    it('can be ended here once the other tab has closed and this one has caught up', async () => {
       const { client, state } = await inLobby()
       useOtherTab()
       closeOtherTab()
+      expect(await client.signOut()).toEqual(failed('NOT_CONNECTED'))
+      expect(server.calls).not.toContain('logout')
+      await serveLobby()
       expect(await client.signOut()).toEqual(OK)
       expect(state().phase).toBe('signed-out')
+    })
+
+    it.each([
+      [
+        'another tab has closed',
+        () => {
+          server.socket.drop()
+          useOtherTab()
+          closeOtherTab()
+        }
+      ],
+      ['the server has turned this one away', () => server.socket.drop(4001)]
+    ])('is not ended for the former player after %s', async (_, lose) => {
+      const { client, state } = await inLobby()
+      lose()
+      server.session = { ...HONG, roomId: ROOM }
+      server.calls.length = 0
+      expect(await client.signOut()).toEqual(failed('NOT_CONNECTED'))
+      // It finds out at once, not with the next attempt.
+      await serveRoom(playing(), { player: HONG })
+      expect(server.calls).toEqual(['verify', `ticket ${ROOM}`])
+      expect(state()).toMatchObject({ phase: 'room', player: HONG })
+    })
+
+    it('is not ended while this one is still finding out whose it is', async () => {
+      const { client, state } = await inLobby()
+      server.socket.drop()
+      useOtherTab()
+      closeOtherTab()
+      let reply!: (response: Response) => void
+      server.answers.set('verify', () => new Promise(resolve => (reply = resolve)))
+      server.calls.length = 0
+      await pass(500)
+      expect(await client.signOut()).toEqual(failed('NOT_CONNECTED'))
+      expect(await client.signOut()).toEqual(failed('NOT_CONNECTED'))
+      // Asking anew with every click would only put off the answer.
+      expect(server.calls).toEqual(['verify'])
+
+      server.answers.clear()
+      reply(Response.json({ valid: true, ...server.session }))
+      await settle()
+      expect(await client.signOut()).toEqual(OK)
+      expect(state().phase).toBe('signed-out')
+    })
+
+    it('can be ended while the connection is down', async () => {
+      const { client, state } = await inLobby()
+      server.socket.drop()
+      server.calls.length = 0
+      expect(state().connection.status).toBe('waiting')
+      expect(await client.signOut()).toEqual(OK)
+      expect(server.calls).toEqual(['logout'])
+      expect(state().phase).toBe('signed-out')
+    })
+
+    it('does not make an outdated page connect again', async () => {
+      const { client, state } = await inLobby()
+      server.socket.drop(4005)
+      useOtherTab()
+      closeOtherTab()
+      server.calls.length = 0
+      expect(await client.signOut()).toEqual(failed('NOT_CONNECTED'))
+      await pass(60_000)
+      expect(server.calls).toEqual([])
+      expect(state().connection.status).toBe('outdated')
     })
 
     describe.each([
