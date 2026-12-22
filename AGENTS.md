@@ -174,7 +174,7 @@ docker compose config
 docker compose up --build
 ```
 
-To develop the old Gomoku client, start `pnpm dev` in `frontend/gomoku/`, then the server with the port that Vite has printed after `-forward`, and open `http://127.0.0.1:8080/gomoku/`. On the port of Vite itself nobody can register, because the server accepts no requests from another origin.
+To develop the old Gomoku client, start `pnpm dev` in `frontend/gomoku/`, then the server with the port that Vite has printed after `-forward`, and open `http://127.0.0.1:8080/gomoku/`. On the port of Vite itself nobody can register, because the server does not enable CORS.
 
 ## Before Finishing
 

@@ -121,10 +121,14 @@ There is no earlier version to roll back to yet, so the previous application is 
 until the new one has proved itself.
 
 1. Rehearse on the preview what can go wrong:
-   - A player who is offline for half a minute returns to the match. After more than a minute, the
-     seat is free.
+   - A player who closes the page and opens it again within a minute is back in the match. When the
+     opponent has seen them offline for a minute, the seat is free. If only their network fails,
+     the room can take a few minutes to notice, and the minute starts then.
    - The game in a second tab takes over, and the first tab pauses.
    - Losing the connection while a room opens ends in the room or in the lobby.
+   - A page whose connection is refused tries again. In a room, run
+     `for (let i = 0; i < 40; i++) new WebSocket('/ws/gomoku')` in the browser console, which uses
+     up the limit of your address, and reload. The room is back within about a minute.
    - A match goes on after another `pnpm deploy:preview`, and after [rolling back](#roll-back)
      `crystal-games-preview` to the version before.
    - `pnpm exec wrangler tail crystal-games-preview` shows no cookie and no ticket.
@@ -136,13 +140,23 @@ until the new one has proved itself.
 4. Write down the DNS record of your domain. If it is a `CNAME`, delete it, because Cloudflare does
    not accept a custom domain next to one. Then release with the domain in `wrangler.jsonc`, and
    check again.
-5. Connections that are open stay with the previous server. Stop it when its room list, which you
-   still reach at the address of that server, shows no running match. Its pages cannot talk to the
-   new application: players reload them and choose a nickname again.
+5. Connections that are open stay with the previous server. Its pages cannot talk to the new
+   application: players reload them and choose a nickname again. Stop the server when no match is
+   running there any more. You still reach its room list at the address of that server. Press
+   **刷新列表** right before you look, because the list does not change by itself when a match
+   starts.
 
-If something is wrong, remove the domain from the Worker in the Cloudflare dashboard, under
-**Settings > Domains & Routes**, restore the DNS record and start the previous application again.
-Matches cannot be taken back either.
+If something is wrong, go back in this order:
+
+1. Start the previous application again, if you have stopped it, and check it at the address of its
+   server.
+2. Announce the switch, and let running matches end if they still work. They cannot be moved back
+   either.
+3. Remove the domain from the Worker in the Cloudflare dashboard, under **Settings > Domains &
+   Routes**, and restore the DNS record. Take the domain out of `wrangler.jsonc` as well, or the next
+   release brings it back. Players reload the page and choose a nickname again.
+
+Do not delete the Worker. Its rooms and sessions stay stored with it.
 
 ### Roll back
 
