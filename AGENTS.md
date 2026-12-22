@@ -6,22 +6,21 @@ These instructions apply to the entire repository. A more deeply nested `AGENTS.
 
 ## Project Overview
 
-Crystal Games is a small multiplayer game platform with a Go backend, two independent Vue frontends, and a Docker/Caddy deployment layer.
+Crystal Games is a small multiplayer game platform. It runs as one TypeScript application on Cloudflare Workers, and its first game is Gomoku.
 
-- `backend/` contains the Go 1.26.3 HTTP and WebSocket server. Gin provides HTTP routing, and Melody manages WebSocket sessions.
-- `backend/cmd/server/` contains the executable entry point. Debug mode is the default; the `release` build tag enables Gin release mode.
-- `backend/internal/gomoku/` contains the in-memory player registry, room state, Gomoku rules, protocol payloads, and connection lifecycle.
-- `frontend/lobby/` is the lightweight Vue 3 and Vite landing page.
-- `frontend/gomoku/` is the Vue 3, TypeScript, Nuxt UI, Tailwind CSS, and Vue Router game client.
-- `deployment/` contains the multi-stage frontend/Caddy image, Caddy routing and rate limiting, and interactive deployment scripts.
-- `docker-compose.yml` runs the backend and the Caddy-based frontend ingress together.
+- `src/` contains the React 19 client: React Router, Tailwind CSS 4 and shadcn/ui conventions, built by Vite and served as Workers Static Assets.
+- `src/lib/realtime/` contains the connection lifecycle shared by all games. `src/games/gomoku/` contains the Gomoku client and loads on demand.
+- `shared/` contains what both sides agree on: message schemas and types, limits, timings, text rules and protocol fixtures.
+- `worker/` contains the Hono Worker and two SQLite-backed Durable Object classes: `GomokuLobby`, one object per environment, and `GomokuRoom`, one object per room.
+- `wrangler.jsonc` defines assets, bindings, Durable Object migrations, rate limits and the development, preview and production environments.
+- `backend/`, `frontend/`, `deployment/` and `docker-compose.yml` are the previous application in Go, Vue and Caddy. See [Previous Application](#previous-application).
 
-There is currently no database. Players, rooms, matches, and sessions are process-local and are lost when the backend restarts.
+There is no database besides the storage of the Durable Objects. Chat is never stored. Accounts, rankings and match archives do not exist.
 
 ## Mandatory Language and Comment Policy
 
 - Write all source-code comments in English.
-- This rule includes Go documentation comments, inline comments, `TODO` and `FIXME` notes, Vue template comments, TypeScript comments, CSS comments, shell and batch comments, Dockerfile comments, Caddy comments, and comments in YAML or other configuration files.
+- This rule includes TypeScript and TSX comments, CSS comments, Go documentation comments, inline comments, `TODO` and `FIXME` notes, Vue template comments, shell and batch comments, Dockerfile comments, Caddy comments, and comments in JSONC, YAML or other configuration files.
 - Do not add Chinese or other non-English comments. When modifying code near an existing non-English comment, translate that comment to clear English as part of the same change.
 - Use comments to explain intent, invariants, compatibility constraints, or non-obvious tradeoffs. Do not narrate code that is already self-explanatory.
 - User-facing text is not a code comment. The Chinese game UI, chat messages, and localized server messages may remain Chinese unless the task explicitly changes product copy or localization.
@@ -31,11 +30,10 @@ There is currently no database. Players, rooms, matches, and sessions are proces
 
 - Keep changes focused. Do not reformat or rewrite unrelated files.
 - Preserve unrelated local and untracked work. Inspect `git status` and the relevant diff before finishing.
-- Do not commit secrets or a real `.env` file. Add new deployment settings to `.env.example` with safe sample values.
-- Treat `frontend/lobby/` and `frontend/gomoku/` as separate pnpm projects. Run package commands from the package being changed.
+- Do not commit secrets or a real `.env` file. The Worker needs no secrets. Should that change, store them with `wrangler secret`, declare their names under `secrets.required` in `wrangler.jsonc` and keep local values in `.dev.vars`, which Git ignores.
+- The repository root is one pnpm package with one lockfile. `frontend/lobby/` and `frontend/gomoku/` are separate pnpm projects of the previous application. Run package commands from the package being changed.
 - Change a package's lockfile only when its `package.json` or resolved dependency graph changes.
-- Do not edit or commit generated artifacts such as `node_modules/`, `dist/`, TypeScript build metadata, generated auto-import declarations, coverage files, or compiled binaries.
-- Run `go mod tidy` only when Go dependencies change, and review both `go.mod` and `go.sum` afterward.
+- Do not edit or commit generated artifacts such as `node_modules/`, `dist/`, `.wrangler/`, `worker-configuration.d.ts`, TypeScript build metadata, generated auto-import declarations, coverage files, or compiled binaries.
 
 ## Git and Commit Workflow
 
@@ -64,106 +62,119 @@ Examples:
 
 ```text
 feat(gomoku): add spectator auto-join controls
-fix(backend): preserve seats during reconnect grace period
+fix(worker): preserve seats during reconnect grace period
 docs: add repository agent workflow
 ```
 
 ## Architecture and Compatibility Boundaries
 
-### Backend
+### Lobby and Rooms
 
-- Keep the backend authoritative. Validate membership, role, turn order, coordinates, occupied cells, room permissions, and game status on the server even when the UI already prevents an action.
-- The server currently owns the 15-by-15 board, move history, win detection, draw detection, readiness, color assignment, retract requests, resignation, spectator promotion, and reconnect handling.
-- Preserve the established lock ownership model: `Manager.mu` protects manager maps and session bookkeeping, `Room.mu` protects mutable room state, and `PlayerRegistry` protects its own player map.
-- Never perform slow work, sleeps, or avoidable network writes while holding a mutex. Be careful about lock ordering and calls that acquire another lock.
-- Reconnection keeps a playing seat for 60 seconds. Changes to disconnect handling must account for stale timers and successful reconnects.
-- Keep Go files formatted with `gofmt`. Follow standard Go naming, error handling, and documentation conventions.
-- Keep debug and release behavior in the existing build-tag files. Production builds must continue to use `-tags release`.
+- Keep the server authoritative. Validate membership, role, turn order, coordinates, occupied cells, room permissions, and game status in the room object even when the UI already prevents an action.
+- The lobby is the authority on who a player is and which single room they belong to. The room is the authority on everything inside it. Moves go straight to the room and never through the lobby.
+- Keep `rules.ts` pure: no I/O, no clock and no randomness of its own.
+- A change is one synchronous block: read the state, derive the next one, write it, then assign it and send. Write state that belongs together at once, because any single write can fail.
+- After every `await`, read the state again and check that the visit, the socket and the room are still the ones the request was about.
+- After a failure, the next event runs `checkState` again. Whatever a failure can leave undone has to be found there or by an alarm.
+- Lobby and rooms call each other, so neither may wait for a call back while it answers one, and neither may hold `blockConcurrencyWhile` across a call.
+- Between the lobby and a room, name a visit by its `membershipId` and never by its `playerId`: a player can leave and return within milliseconds. Tell rooms that had the same code apart by `instanceId`, and sockets of one member by `generation`.
+- Keep in memory only what may get lost. Objects hibernate after a few idle seconds, and a deployment restarts those that are running. Everything else belongs in SQLite or in the socket attachment. Sockets of a hibernating object stay connected across a deployment, so new code can meet attachments that old code has written.
+- An object has a single alarm, and only `AlarmClock` sets it. Handle what is due, then let it schedule the next deadline. Never set an alarm within a transaction, because a rollback takes it along.
+- Reconnection keeps a place in a room for 60 seconds. Changes to disconnect handling must account for late close events, stale deadlines, and successful reconnects.
+- Every written row, index entry and alarm counts against a daily quota on the free plan. `worker/budget.test.ts` states what the frequent actions cost.
+
+Stored data outlives a deployment:
+
+- Raise `ATTACHMENT_VERSION` in `worker/socket-object.ts` together with the shape of the socket attachment. That closes the sockets a deployment has left connected, and their clients come back by themselves.
+- When the shape of the stored room changes, raise `DOCUMENT_VERSION` in `worker/games/gomoku/document.ts` and let `parseDocument` convert the documents of every older version. Add a room in the new shape to `document.test.ts` and keep the older ones there as they are. A room that cannot be opened holds on to its players, who then get into no other room either. A release also cannot open what a newer one has stored, so name in the commit message how far back a rollback is still safe.
+- The tables of the lobby in `worker/lobby/store.ts` are only created where they are missing. A changed column needs its own statement for the tables that exist.
+- Add a new entry to `migrations` in `wrangler.jsonc` for a new, renamed or deleted Durable Object class, and never edit one that has been deployed.
 
 ### HTTP and WebSocket Protocol
 
-The protocol is a compatibility boundary shared by `backend/internal/gomoku/`, `frontend/gomoku/src/types.ts`, and `frontend/gomoku/src/composables/useGameState.ts`.
+The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines every message for both sides, and `shared/gomoku/fixtures.ts` contains examples of them.
 
-- REST routes are rooted at `/api/v1`; Gomoku registration and verification are under `/api/v1/gomoku`.
-- The Gomoku WebSocket endpoint is `/ws/gomoku` and requires a UUID returned by registration.
-- Active client actions include `create_room`, `join_room`, `leave_room`, `toggle_ready`, `place_stone`, `request_retract`, `retract_respond`, `resign`, `configure_room`, `send_chat`, and `list_rooms`.
-- Server message types include `room_list`, `room_state`, `chat_message`, and `error_message`.
-- JSON field names use the existing camelCase wire format. Do not rename fields, actions, statuses, routes, or message types on only one side.
-- When changing a payload or room field, update the Go structs and validation, the WebSocket handler, TypeScript types, state synchronization, and affected UI in the same change.
-- Do not expose private player UUIDs or live WebSocket session objects in room-state JSON.
-- Server room statuses and frontend display statuses are intentionally mapped rather than identical. Review `syncRoomState` before changing status or winner semantics.
+- REST routes are rooted at `/api/v1`. `register`, `verify`, `ticket` and `logout` are POST routes under `/api/v1/gomoku`.
+- The Gomoku WebSocket endpoint is `/ws/gomoku` for the lobby and `/ws/gomoku?roomId=<code>` for a room. The first frame authenticates with a ticket that is valid once.
+- Every request except `authenticate` has a `requestId` and gets exactly one reply: `action_ack`, or `error_message` with the same `requestId`. A request that is sent again after a lost reply must not take effect twice.
+- Match actions name the `matchId` and the `expectedRevision` they were decided on, so that a late one cannot affect a rematch.
+- JSON field names use the existing camelCase wire format. When changing a field, action, status, route or message type, update the schema, the Worker, the client store and the affected UI in the same change.
+- Raise `PROTOCOL_VERSION` when an open page could not work with the new Worker. `authenticate` and `register` name it, so an outdated page can neither connect nor replace the session of a newer one. Raising it also closes the sockets that a deployment leaves connected. An additional optional field does not need it.
+- Never put session tokens, tickets or their digests in a URL, a log line, an error message or a snapshot. Do not expose membership ids, instance ids or generations to clients.
+- The server's `waiting` status covers the idle, ready and ended stages of the client. Review `src/games/gomoku/client/view.ts` before changing status or winner semantics, and take the players of a match from `matchPlayers`, since seats can change after it.
 
-### Frontends
+### Client
 
-- Use Vue 3 Composition API and `<script setup lang="ts">` for component logic.
-- Keep transport, reconnection, server-state synchronization, and game actions centralized in `frontend/gomoku/src/composables/useGameState.ts` unless there is a clear reason to extract a smaller composable.
-- Keep reusable wire and UI shapes in `frontend/gomoku/src/types.ts`. Prefer precise types over new `any` values.
+- Keep transport, reconnection, tab ownership and resending in `src/lib/realtime/`, and the state and actions of the game in `src/games/gomoku/client/`. Views read the state with `useGomokuState` and act through `useGomokuClient`.
 - Treat server room state as the source of truth. Optimistic UI must be reversible and must not bypass server validation.
-- Preserve the endpoint resolver in `useGameState.ts`: Vite development talks to port 8080, while production uses the current origin through Caddy.
-- Preserve the Gomoku Vite base path `/gomoku/` and Caddy's SPA fallback unless the routing design is intentionally changed across both layers.
-- Keep the lobby simple and independent from Gomoku runtime state.
-- Follow each frontend's committed Prettier configuration: no semicolons, single quotes, no trailing commas, and a 100-column print width.
+- Restoring a snapshot after a refresh or a reconnect must not replay sounds, toasts or results.
+- Resolve every URL against the origin of the page.
+- Keep the catalog page independent of game code. A game loads on demand.
+- Take colors from the theme variables in `src/index.css`. They are muted in both themes because players look at the board for a long time. Do not add pure white, pure black, strong saturation or flashing.
+- Follow the committed Prettier configuration: no semicolons, single quotes, no trailing commas, and a 100-column print width.
 - Maintain keyboard usability, visible focus states, disabled states, responsive layouts, and meaningful alternative text when changing the UI.
 
 ### Deployment
 
-- Caddy serves the lobby at `/`, serves the Gomoku SPA under `/gomoku`, and proxies `/api/*` and `/ws/*` to the backend.
-- The Caddy image includes `github.com/mholt/caddy-ratelimit`; keep the directive ordering compatible with that plugin.
-- Keep the Docker build reproducible. Use the committed lockfile with `pnpm install --frozen-lockfile`.
-- If ports, paths, service names, health behavior, or environment variables change, update all affected Docker, Caddy, script, and example-environment files together.
-- Keep `deployment/run.sh` and `deployment/run.bat` behavior aligned when changing the deployment menu.
+- `/api/*` and `/ws/*` always reach the Worker. Static assets are served directly. The Worker serves the page shell itself, and only to page navigations, so a missing script is a 404 instead of a page.
+- The Vite mode alone selects the environment. Deploy through the scripts in `package.json`, which build first, and never run `wrangler deploy` on its own.
+- Bindings and variables are not inherited between environments. Change all three together.
+- Keep `code_update_strategy` on `immediate`. By default a busy object goes on with the old code for up to five minutes, and then the pages, the Worker, the lobby and the rooms would talk to each other in different versions.
+- Never deploy, roll back or delete a Worker unless the user explicitly requests it.
 
 ## Common Commands
 
-Run backend commands from `backend/`:
-
-```sh
-go run ./cmd/server -host 127.0.0.1 -port 8080 -level debug
-gofmt -w <changed-go-files>
-go test ./...
-go vet ./...
-go build -tags release ./cmd/server
-```
-
-For concurrency-sensitive backend changes, also run this when the local Go toolchain supports the race detector:
-
-```sh
-go test -race ./...
-```
-
-Run frontend commands separately from either `frontend/lobby/` or `frontend/gomoku/`:
+Run these from the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm dev
+pnpm test
+pnpm typecheck
 pnpm format
-pnpm build
+pnpm check
 ```
 
-Use the non-writing Prettier check when only verification is needed:
-
-```sh
-pnpm exec prettier --check "src/**/*.{ts,vue,css}" "*.html"
-```
-
-Run deployment commands from the repository root:
-
-```sh
-docker compose config
-docker compose up --build
-docker compose down
-```
-
-The repository does not currently contain a frontend test runner or committed automated tests. Do not claim a test suite passed if only a build was run.
+- `pnpm test --project worker` and `pnpm test --project client` run one half of the tests.
+- `pnpm typecheck` generates `worker-configuration.d.ts` first. Run it once after cloning so that editors know the bindings.
+- `pnpm deploy:check` builds for production and then checks the deployment without publishing it. `pnpm deploy:preview` and `pnpm deploy:production` publish.
 
 ## Validation Expectations
 
-- Backend-only change: run `gofmt` on changed Go files, then `go test ./...` and `go vet ./...`.
-- Frontend-only change: run Prettier on changed frontend files and `pnpm build` in every changed frontend package.
-- Shared protocol change: run backend checks and the Gomoku frontend build, then verify the affected flow end to end.
-- Deployment change: run `docker compose config`; build the affected image when practical.
-- Concurrency or game-rule change: add focused table-driven Go tests and run the race detector when supported.
+- Any change: run `pnpm check`. It covers formatting, types, all tests, the production build and the deployment dry run.
+- Game-rule change: add focused table-driven tests to `rules.test.ts`.
+- Lobby or room change: test it in the Workers runtime, including a lost reply, a late message from an earlier visit and a restarted object where they apply. `worker/failures.test.ts` lets every single write of a scenario fail once, so extend that scenario when a change writes something new.
+- Shared protocol change: update the fixtures, then verify the affected flow end to end.
 - UI or multiplayer-flow change: manually test with at least two isolated browser sessions. Cover registration, room creation and joining, readiness, legal and illegal moves, win or draw state, retract, resignation, leaving, and reconnect behavior as relevant.
+- Configuration change: also build with `pnpm build:preview` and check the generated `dist/worker/wrangler.json`.
+
+## Previous Application
+
+These packages stay runnable until the new application has proved itself in production. Then they will be removed. Do not add features to them.
+
+- `backend/` is a Go 1.26.3 server with Gin and Melody. Players, rooms and matches exist only in its memory. `frontend/lobby/` and `frontend/gomoku/` are Vue 3 clients. `deployment/` and `docker-compose.yml` run them behind Caddy.
+- Its protocol is version 1 and does not work with the new Worker. Its Go structs, `frontend/gomoku/src/types.ts` and `frontend/gomoku/src/composables/useGameState.ts` have to change together.
+- `Manager.mu` protects manager maps and session bookkeeping, `Room.mu` protects mutable room state, and `PlayerRegistry` protects its own player map. Never perform slow work, sleeps, or avoidable network writes while holding a mutex.
+- Production builds must use `-tags release`. Format Go code with `gofmt`, and run `go mod tidy` only when Go dependencies change.
+- Caddy serves the lobby at `/` and the Gomoku SPA under `/gomoku`, and proxies `/api/*` and `/ws/*` to the backend. Keep `deployment/run.sh` and `deployment/run.bat` aligned. Add new settings to `.env.example` with safe sample values.
+
+```sh
+# From frontend/lobby/ or frontend/gomoku/
+pnpm install --frozen-lockfile
+pnpm dev
+pnpm build
+
+# From backend/
+go run ./cmd/server -host 127.0.0.1 -port 8080 -level debug -forward localhost:5173
+go test ./...
+go vet ./...
+
+# From the repository root
+docker compose config
+docker compose up --build
+```
+
+To develop the old Gomoku client, start `pnpm dev` in `frontend/gomoku/`, then the server with the port that Vite has printed after `-forward`, and open `http://127.0.0.1:8080/gomoku/`. On the port of Vite itself nobody can register, because the server accepts no requests from another origin.
 
 ## Before Finishing
 
