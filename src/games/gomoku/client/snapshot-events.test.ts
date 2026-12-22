@@ -184,7 +184,7 @@ describe('a seat', () => {
     expect(event).toEqual({ type: 'seat_taken', color: null })
   })
 
-  it('has the colour of the match for somebody who has played it and returns', () => {
+  it('has no colour either for somebody who has played that match, since the next may differ', () => {
     const [event] = describeChanges(
       {
         ...finished,
@@ -194,7 +194,7 @@ describe('a seat', () => {
       },
       { ...finished, self: AS_OPPONENT }
     )
-    expect(event).toEqual({ type: 'seat_taken', color: 'white' })
+    expect(event).toEqual({ type: 'seat_taken', color: null })
   })
 
   it('can be that of the host', () => {

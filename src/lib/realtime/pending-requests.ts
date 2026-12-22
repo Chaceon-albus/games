@@ -54,12 +54,14 @@ export class PendingRequests<Ack, Code extends string> {
 
   /**
    * Repeats the requests on a new connection, each under its old id, by which the server recognises
-   * one it has already carried out. Goes by the clock, because the timer of a frozen page is late.
+   * one it has already carried out. Goes by the clock, because the timer of a frozen page is late. A
+   * negative age means that the clock was set back, and then the true age is unknown.
    */
   resend(send: (frame: string) => void): void {
     const now = Date.now()
     for (const [id, request] of this.#requests) {
-      if (now - request.createdAt < this.#timeLimitMs) send(request.frame)
+      const age = now - request.createdAt
+      if (age >= 0 && age < this.#timeLimitMs) send(request.frame)
       else this.settle(id, { ok: false, code: 'TIMEOUT' })
     }
   }

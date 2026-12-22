@@ -236,6 +236,25 @@ describe('superseded attempts', () => {
     expect(sockets.map(socket => socket.url)).toEqual(['wss://games.test/ws'])
   })
 
+  it('abandons a connection or an attempt, but nothing that is not there', async () => {
+    const { connection, connect, prepare, sockets, state, lost } = setup()
+    connection.abandon()
+    expect(lost).not.toHaveBeenCalled()
+    connection.connect()
+    connection.abandon()
+    expect(prepare.mock.calls[0][0].aborted).toBe(true)
+    expect(state()).toEqual({ status: 'waiting', attempt: 1, retryAt: START + 500 })
+    await pass(100)
+    connection.abandon()
+    expect(state()).toEqual({ status: 'waiting', attempt: 1, retryAt: START + 500 })
+
+    const socket = await connect()
+    connection.abandon()
+    expect(socket.readyState).toBe(WebSocket.CLOSED)
+    expect(state()).toMatchObject({ status: 'waiting', attempt: 2 })
+    expect(sockets).toHaveLength(1)
+  })
+
   it('leaves nothing behind after stop()', async () => {
     const { connection, connect, sockets, state } = setup()
     await connect()
@@ -345,6 +364,47 @@ describe('waking up', () => {
     expect(state().status).toBe('waiting')
   })
 
+  it('gives a dead connection no more time however often the page is shown', async () => {
+    const { connection, connect, state } = setup()
+    const socket = await connect()
+    await pass(1_000)
+    socket.isAlive = false
+    void connection.request('a', 'do a')
+    for (let second = 1; second < 10; second++) {
+      await pass(1_000)
+      connection.wake('visible')
+    }
+    expect(state().status).toBe('synced')
+    expect(socket.pings).toBe(2)
+    await pass(1_000)
+    expect(state().status).toBe('waiting')
+  })
+
+  it('still asks once more when a frozen page is shown again', async () => {
+    const { connection, connect, state } = setup()
+    const socket = await connect()
+    socket.isAlive = false
+    await pass(25_000)
+    freeze(60_000)
+    connection.wake('visible')
+    await vi.runOnlyPendingTimersAsync()
+    expect(state().status).toBe('synced')
+    expect(socket.pings).toBe(3)
+    socket.receive('pong')
+    await pass(20_000)
+    expect(state().status).toBe('synced')
+  })
+
+  it('does not trust a socket that looks open when the network is back', async () => {
+    const { connection, connect, sockets, state } = setup()
+    const socket = await connect()
+    connection.wake('online')
+    expect(state().status).toBe('connecting')
+    expect(socket.readyState).toBe(WebSocket.CLOSED)
+    await pass(0)
+    expect(sockets).toHaveLength(2)
+  })
+
   it('replaces a socket that closed without telling', async () => {
     const { connection, connect, state } = setup()
     const socket = await connect()
@@ -435,18 +495,6 @@ describe('requests', () => {
     expect((await sync()).sent).toEqual(['hello 3', 'ping'])
   })
 
-  it('finds a dead connection early enough to repeat the request in time', async () => {
-    const { connection, connect, sync } = setup()
-    const socket = await connect()
-    await pass(1000)
-    socket.isAlive = false
-    const reply = connection.request('a', 'do a')
-    await pass(10_500)
-    const next = await sync()
-    next.receive('ack a')
-    expect(await reply).toEqual({ ok: true, ack: 'ack a' })
-  })
-
   it('fails after 15 s, connected or not', async () => {
     const { connection, connect } = setup()
     const socket = await connect()
@@ -465,6 +513,18 @@ describe('requests', () => {
     const reply = connection.request('a', 'do a')
     socket.drop()
     freeze(15_000)
+    connection.wake('visible')
+    const next = await sync()
+    expect(next.sent).not.toContain('do a')
+    expect(await reply).toEqual({ ok: false, code: 'TIMEOUT' })
+  })
+
+  it('does not look new because the clock was set back', async () => {
+    const { connection, connect, sync } = setup()
+    const socket = await connect()
+    const reply = connection.request('a', 'do a')
+    socket.drop()
+    freeze(-3_600_000)
     connection.wake('visible')
     const next = await sync()
     expect(next.sent).not.toContain('do a')

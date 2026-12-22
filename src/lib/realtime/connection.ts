@@ -116,9 +116,11 @@ export class RealtimeConnection<Ack, Code extends string> {
     this.#setStatus('idle')
   }
 
-  /** Gives up on a connection that stopped making sense and tries again after a delay. */
+  /**
+   * Gives up on a connection or an attempt that cannot work any more, and tries again after a delay.
+   */
   abandon(): void {
-    this.#lose(null)
+    if (this.#status === 'connecting' || this.#status === 'synced') this.#lose(null)
   }
 
   /** The first snapshot is in. Repeats the requests that the previous connection left unanswered. */
@@ -133,23 +135,20 @@ export class RealtimeConnection<Ack, Code extends string> {
 
   /** Checks a connection that may have died unnoticed, or retries at once instead of waiting. */
   wake(reason: WakeReason): void {
-    switch (this.#status) {
-      case 'waiting':
-        this.connect()
-        break
-      case 'connecting': {
-        // An attempt begun on another network, or before the page was frozen, may never finish.
-        const isOverdue = Date.now() - this.#stepStartedAt >= this.#options.stepTimeoutMs
-        if (reason === 'online' || isOverdue) this.connect()
-        break
-      }
-      case 'synced':
-        if (this.#socket?.readyState === WebSocket.OPEN) {
-          this.#hasAskedAgain = false
-          this.#ping(this.#socket)
-        } else {
-          this.#lose(null)
-        }
+    if (this.#status === 'idle') return
+    // Before `online` there was another network or none, so not even a socket that looks open is of
+    // any use.
+    if (this.#status === 'waiting' || reason === 'online') {
+      this.connect()
+    } else if (this.#status === 'connecting') {
+      // An attempt from before the page was frozen may never finish.
+      const isOverdue = Date.now() - this.#stepStartedAt >= this.#options.stepTimeoutMs
+      if (isOverdue) this.connect()
+    } else if (this.#socket?.readyState !== WebSocket.OPEN) {
+      this.#lose(null)
+    } else if (!this.#isPingUnanswered) {
+      // One that is still unanswered keeps its deadline. Asking anew would only put it off.
+      this.#ping(this.#socket)
     }
   }
 

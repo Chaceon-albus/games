@@ -3,6 +3,7 @@ export type WakeReason = 'visible' | 'online'
 
 /** Reports every moment at which a connection may have died unnoticed, or may work again. */
 export function watchPage(handlers: {
+  onOffline(): void
   onWake(reason: WakeReason): void
   /** The page is closing, or going into the back-forward cache, from where it may return. */
   onHide(): void
@@ -10,6 +11,7 @@ export function watchPage(handlers: {
   const listening = new AbortController()
   const { signal } = listening
 
+  window.addEventListener('offline', () => handlers.onOffline(), { signal })
   window.addEventListener('online', () => handlers.onWake('online'), { signal })
   document.addEventListener(
     'visibilitychange',

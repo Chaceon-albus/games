@@ -205,6 +205,7 @@ class Client implements GomokuClient {
     this.#run = {
       controller: new AbortController(),
       unwatchPage: watchPage({
+        onOffline: () => this.#connection.abandon(),
         onWake: reason => this.#connection.wake(reason),
         onHide: () => this.#ownership.release()
       })
@@ -225,12 +226,12 @@ class Client implements GomokuClient {
 
   resume(): void {
     if (!this.#run || this.#state.phase === 'signed-out' || this.#halted === 'outdated') return
-    const isTakeover = this.#halted === 'replaced' || !this.#ownership.keep()
+    const isTakeover = this.#halted === 'replaced' || this.#ownership.check() !== 'kept'
     this.#ownership.claim()
     if (isTakeover) {
-      // The other tab may have moved the player.
       this.#halted = null
-      this.#verifyNow()
+      this.#distrustState()
+      this.#connection.connect()
     } else {
       this.#connection.wake('visible')
     }
@@ -242,14 +243,31 @@ class Client implements GomokuClient {
     if (!this.#run || this.#state.phase !== 'signed-out') return refuse('NOT_CONNECTED')
     const cleaned = normalizeNickname(nickname)
     if (!cleaned) return refuse('INVALID_NICKNAME')
-    this.#registration ??= this.#register(cleaned, this.#run.controller.signal)
+    const { signal } = this.#run.controller
+    this.#registration ??= this.#register(cleaned, signal).finally(() => {
+      if (!signal.aborted) this.#registration = null
+    })
     return this.#registration
   }
 
   async #register(nickname: string, signal: AbortSignal): Promise<ActionResult> {
+    if (this.#ownership.check() !== 'kept') {
+      // Another tab may have signed in since. The server ends the session of a browser that registers
+      // again, and with it a game that the other tab may be playing.
+      const session = await this.#api.verify(signal)
+      if (signal.aborted) return failure('NOT_CONNECTED')
+      if (!session.ok) return session
+      this.#ownership.claim()
+      if (session.data.valid) {
+        // Go on as if the page had just been loaded.
+        this.#set({ phase: 'starting' })
+        this.#verifyNow()
+        return OK
+      }
+    }
+
     const answer = await this.#api.register(nickname, signal)
     if (signal.aborted) return failure('NOT_CONNECTED')
-    this.#registration = null
     if (!answer.ok) return answer
 
     this.#ownership.claim()
@@ -262,6 +280,8 @@ class Client implements GomokuClient {
   signOut(): Promise<ActionResult> {
     if (!this.#run) return refuse('NOT_CONNECTED')
     if (this.#state.phase === 'signed-out') return Promise.resolve(OK)
+    // The tabs share one cookie, so this would end the session that another tab is using.
+    if (this.#halted === 'replaced' || !this.#checkOwnership()) return refuse('NOT_CONNECTED')
     this.#logout ??= this.#logOut(this.#run.controller.signal)
     return this.#logout
   }
@@ -578,7 +598,9 @@ class Client implements GomokuClient {
 
   async #prepare(signal: AbortSignal): Promise<Destination | RetryPace> {
     if (!this.#checkOwnership()) return 'soon'
-    if (this.#mustVerify) {
+    // The lobby ends whatever visit the player is on when it is told to leave, so that has to be
+    // known to be the one they want to end.
+    if (this.#mustVerify || this.#departure) {
       const session = await this.#api.verify(signal)
       if (signal.aborted) return 'soon'
       if (!session.ok) return paceAfter(session.code)
@@ -599,8 +621,12 @@ class Client implements GomokuClient {
       if (answer.code === 'NOT_ROOM_MEMBER') this.#reconsider(answer.code)
       return paceAfter(answer.code)
     }
-    // Another tab may have opened while the ticket was on its way.
+    // Another tab may have opened while the ticket was on its way, and may even have closed again.
     if (!this.#checkOwnership()) return 'soon'
+    if (this.#mustVerify) {
+      this.#connection.connect()
+      return 'soon'
+    }
 
     this.#serverError = null
     const authentication: AuthenticateFrame = {
@@ -611,10 +637,27 @@ class Client implements GomokuClient {
     return { url: this.#socketUrl + query, firstFrame: JSON.stringify(authentication) }
   }
 
+  /** Returns false, and stops, if another tab uses the session now. */
   #checkOwnership(): boolean {
-    const isOwner = this.#ownership.keep()
-    if (!isOwner) this.#halt('replaced', 'NOT_CONNECTED')
-    return isOwner
+    const ownership = this.#ownership.check()
+    if (ownership === 'taken') this.#halt('replaced', 'NOT_CONNECTED')
+    if (ownership === 'vacant') {
+      this.#ownership.claim()
+      this.#distrustState()
+    }
+    return ownership !== 'taken'
+  }
+
+  /**
+   * Another tab may have moved the player. Even the same room can be another visit by now, for which
+   * the unanswered requests were not meant.
+   */
+  #distrustState(): void {
+    this.#mustVerify = true
+    this.#connection.failRequests('TIMEOUT')
+    // Nobody can tell any more whether the room that verify names is the one whose creation was
+    // cancelled. This keeps the player in it.
+    if (this.#departure?.roomId === null) this.#departure.failure = 'TIMEOUT'
   }
 
   /**

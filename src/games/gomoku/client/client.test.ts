@@ -190,7 +190,9 @@ const chatLine = (id: string) => ({ ...serverFrames.chat_message.data, id })
 
 /** Another tab with the same session is opened, or used again. */
 const useOtherTab = () => localStorage.setItem(TAB_KEY, 'other-tab')
+const closeOtherTab = () => localStorage.removeItem(TAB_KEY)
 
+const goOffline = () => window.dispatchEvent(new Event('offline'))
 const comeOnline = () => window.dispatchEvent(new Event('online'))
 const becomeVisible = () => document.dispatchEvent(new Event('visibilitychange'))
 
@@ -1051,6 +1053,32 @@ describe('leaving a room', () => {
     expect(frames()).toEqual([])
   })
 
+  it.each([
+    [
+      'has closed again',
+      () => {
+        useOtherTab()
+        closeOtherTab()
+      }
+    ],
+    ['has left no trace in the storage', () => {}]
+  ])('leaves no room to which another tab that %s has moved the player', async (_, visit) => {
+    const { client, state } = await inRoom()
+    server.isOnline = false
+    server.socket.drop()
+    const leaving = track(client.leaveRoom())
+    await settle()
+    visit()
+    server.session!.roomId = OTHER_ROOM
+    server.isOnline = true
+    comeOnline()
+    await settle()
+    expect(leaving.result).toEqual(OK)
+    await serveRoom(waiting({ id: OTHER_ROOM }))
+    expect(state().room?.id).toBe(OTHER_ROOM)
+    expect(frames()).toEqual([])
+  })
+
   it('has nothing to do in the lobby', async () => {
     const { client } = await inLobby()
     expect(await client.leaveRoom()).toEqual(OK)
@@ -1266,6 +1294,55 @@ describe('losing the connection in a room', () => {
     })
   })
 
+  it('blocks the actions as soon as the network is gone, and keeps what is under way', async () => {
+    const { client, state } = await inRoom()
+    const placing = track(client.placeStone({ row: 8, col: 8 }))
+    const request = lastFrame()
+    server.isOnline = false
+    goOffline()
+    expect(state()).toMatchObject({
+      phase: 'room',
+      connection: { status: 'waiting', attempt: 1 },
+      pendingMove: { row: 8, col: 8 }
+    })
+    expect(await client.sendChat('你好')).toEqual(failed('NOT_CONNECTED'))
+
+    await pass(5_000)
+    server.isOnline = true
+    comeOnline()
+    await serveRoom(playing())
+    expect(frames()).toEqual([request])
+    await ack(request)
+    expect(placing.result).toEqual(OK)
+  })
+
+  it('delivers a stone that was placed on a dead connection before the network changed', async () => {
+    const { client, state } = await inRoom()
+    server.socket.isAlive = false
+    const placing = track(client.placeStone({ row: 8, col: 8 }))
+    const request = lastFrame()
+    await pass(7_000)
+    expect(server.socket.isOpen).toBe(true)
+    comeOnline()
+    await serveRoom(playing())
+    expect(server.sockets).toHaveLength(2)
+    expect(frames()).toEqual([request])
+    push('room_state', withStone(playing(), 8, 8))
+    await ack(request)
+    expect(placing.result).toEqual(OK)
+    expect(state().pendingMove).toBeNull()
+  })
+
+  it('does not come back to life with the network after it was stopped', async () => {
+    const { state } = await inRoom()
+    server.socket.drop(4002)
+    goOffline()
+    comeOnline()
+    await pass(60_000)
+    expect(server.sockets).toHaveLength(1)
+    expect(state().connection.status).toBe('replaced')
+  })
+
   it('retries at once when the network is back, the page is shown or the player asks', async () => {
     const { client } = await inRoom()
     const wakes = [comeOnline, becomeVisible, () => client.resume()]
@@ -1369,6 +1446,16 @@ describe('several tabs', () => {
     expect(state().connection.status).toBe('synced')
   })
 
+  it('gives way when another tab claims the session at the same moment', async () => {
+    const { client, state } = setup({ ...MING, roomId: null })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(useOtherTab)
+    client.start()
+    await settle()
+    expect(owner()).toBe('other-tab')
+    expect(server.calls).toEqual([])
+    expect(state().connection.status).toBe('replaced')
+  })
+
   it('gives up nothing that another tab has claimed', async () => {
     const { client } = await inLobby()
     useOtherTab()
@@ -1445,29 +1532,247 @@ describe('several tabs', () => {
     expect(state().connection.status).toBe('replaced')
   })
 
-  it('reconnects by itself when the other tab has been closed', async () => {
-    const { state } = await inRoom()
-    useOtherTab()
-    localStorage.removeItem(TAB_KEY)
-    server.socket.drop()
-    await pass(500)
-    await serveRoom(playing())
-    expect(state().connection.status).toBe('synced')
-    expect(owner()).not.toBeNull()
+  describe('after another one has been open and has closed again', () => {
+    const visitAndLeave = (roomId: string | null) => {
+      useOtherTab()
+      closeOtherTab()
+      server.session!.roomId = roomId
+    }
+
+    it('reconnects by itself and claims the session', async () => {
+      const { state } = await inRoom()
+      server.socket.drop()
+      visitAndLeave(ROOM)
+      await pass(500)
+      await serveRoom(playing())
+      expect(state().connection.status).toBe('synced')
+      expect(owner()).toMatch(/^[0-9a-f]{24}$/)
+    })
+
+    it('goes from the lobby to the room that the player is in by now', async () => {
+      const { state } = await inLobby()
+      server.socket.drop()
+      visitAndLeave(ROOM)
+      await pass(500)
+      await serveRoom(waiting())
+      expect(server.calls.slice(-2)).toEqual(['verify', `ticket ${ROOM}`])
+      expect(state()).toMatchObject({ phase: 'room', connection: { status: 'synced' } })
+    })
+
+    it('repeats nothing, because the same room can be another visit', async () => {
+      const { client, state } = await inRoom()
+      const ready = track(client.setReady(true))
+      const placing = track(client.placeStone({ row: 8, col: 8 }))
+      server.socket.drop()
+      visitAndLeave(ROOM)
+      await pass(500)
+      await serveRoom(playing({ revision: 20 }), { resumed: true })
+      expect(frames()).toEqual([])
+      expect(ready.result).toEqual(failed('TIMEOUT'))
+      expect(placing.result).toEqual(failed('TIMEOUT'))
+      expect(state()).toMatchObject({ pendingMove: null, pendingActions: new Set() })
+    })
+
+    it('repeats no join either, but goes to the room if the player is in it', async () => {
+      const { client, state } = await inLobby()
+      const joining = track(client.joinRoom(ROOM))
+      server.socket.drop()
+      visitAndLeave(ROOM)
+      await pass(500)
+      await serveRoom(playing())
+      expect(joining.result).toEqual(failed('TIMEOUT'))
+      expect(state()).toMatchObject({ phase: 'room', pendingActions: new Set() })
+      expect(frames()).toEqual([])
+    })
+
+    it('does the same when that happens during the ticket request', async () => {
+      const { client, state } = await inRoom()
+      const ready = track(client.setReady(true))
+      server.answers.set('ticket', () => {
+        server.answers.clear()
+        visitAndLeave(OTHER_ROOM)
+        return Response.json({ ticket: createTicket(1), expiresInMs: 30_000 })
+      })
+      server.socket.drop()
+      await pass(500)
+      expect(server.sockets).toHaveLength(2)
+      expect(server.calls.slice(-3)).toEqual([`ticket ${ROOM}`, 'verify', `ticket ${OTHER_ROOM}`])
+      await serveRoom(waiting({ id: OTHER_ROOM }))
+      expect(state().room?.id).toBe(OTHER_ROOM)
+      expect(ready.result).toEqual(failed('TIMEOUT'))
+    })
+
+    it.each([
+      ['has closed again', closeOtherTab],
+      ['is still open', () => {}]
+    ])('does the same when the player asks and the other tab %s', async (_, end) => {
+      const { client } = await inRoom()
+      const ready = track(client.setReady(true))
+      server.isOnline = false
+      server.socket.drop()
+      useOtherTab()
+      end()
+      server.isOnline = true
+      server.calls.length = 0
+      client.resume()
+      await serveRoom(playing(), { resumed: true })
+      expect(server.calls).toEqual(['verify', `ticket ${ROOM}`])
+      expect(frames()).toEqual([])
+      expect(ready.result).toEqual(failed('TIMEOUT'))
+    })
+
+    it.each([
+      ['another room is not taken for the cancelled one', OTHER_ROOM, failed('TIMEOUT')],
+      ['the player is in no room', null, OK]
+    ])('ends a cancelled creation without a leave_room when %s', async (_, roomId, result) => {
+      const { client, state } = await inLobby()
+      void client.createRoom('房间')
+      const leaving = track(client.leaveRoom())
+      server.socket.drop()
+      visitAndLeave(roomId)
+      await pass(500)
+      if (roomId) await serveRoom(waiting({ id: roomId }))
+      else await serveLobby()
+      expect(leaving.result).toEqual(result)
+      expect(state().room?.id).toBe(roomId ?? undefined)
+      expect(frames()).toEqual([])
+    })
   })
 
-  it('reconnects by itself without access to the storage', async () => {
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('', 'SecurityError')
+  describe('and the session that another one uses', () => {
+    it('is not ended by signing out in a tab that has been replaced', async () => {
+      const { client, state } = await inRoom()
+      server.socket.drop(4002)
+      expect(await client.signOut()).toEqual(failed('NOT_CONNECTED'))
+      // Closing the other tab does not make this one the current page.
+      useOtherTab()
+      closeOtherTab()
+      expect(await client.signOut()).toEqual(failed('NOT_CONNECTED'))
+      expect(server.calls).not.toContain('logout')
+      expect(state()).toMatchObject({ phase: 'room', connection: { status: 'replaced' } })
     })
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
-      throw new DOMException('', 'SecurityError')
+
+    it('is not ended either by a tab that finds out only then', async () => {
+      const { client, state } = await inLobby()
+      const { socket } = server
+      useOtherTab()
+      expect(await client.signOut()).toEqual(failed('NOT_CONNECTED'))
+      expect(server.calls).not.toContain('logout')
+      expect(state()).toMatchObject({ phase: 'lobby', connection: { status: 'replaced' } })
+      expect(socket.isOpen).toBe(false)
+      expect(owner()).toBe('other-tab')
     })
-    const { state } = await inRoom()
+
+    it('can be ended here once the other tab has closed', async () => {
+      const { client, state } = await inLobby()
+      useOtherTab()
+      closeOtherTab()
+      expect(await client.signOut()).toEqual(OK)
+      expect(state().phase).toBe('signed-out')
+    })
+
+    describe.each([
+      ['is still open', () => {}],
+      ['has closed again', closeOtherTab]
+    ])('is not ended by a registration when the other tab %s', (_, end) => {
+      async function onSignInScreen(session: FakeSession | null) {
+        const harness = setup()
+        harness.client.start()
+        await settle()
+        useOtherTab()
+        end()
+        server.session = session
+        server.calls.length = 0
+        return harness
+      }
+
+      it('but taken over, together with its room', async () => {
+        const { client, state, events } = await onSignInScreen({ ...HONG, roomId: ROOM })
+        expect(await client.register('小明')).toEqual(OK)
+        await settle()
+        expect(server.calls).not.toContain('register')
+        expect(state()).toMatchObject({ phase: 'starting', player: HONG, enteringRoomId: ROOM })
+        await serveRoom(playing(), { player: HONG })
+        expect(state()).toMatchObject({ phase: 'room', connection: { status: 'synced' } })
+        expect(owner()).toMatch(/^[0-9a-f]{24}$/)
+        expect(events).toEqual([])
+      })
+
+      it('and there is a registration when nobody is signed in', async () => {
+        const { client, state } = await onSignInScreen(null)
+        expect(await client.register('小明')).toEqual(OK)
+        await serveLobby({ playerId: REGISTERED_ID, nickname: '小明' })
+        expect(server.calls).toEqual(['verify', 'register', 'ticket'])
+        expect(state().connection.status).toBe('synced')
+      })
+
+      it('and there is none as long as that is unknown', async () => {
+        const { client, state } = await onSignInScreen({ ...HONG, roomId: null })
+        server.answers.set('verify', () => errorResponse(429, 'RATE_LIMITED'))
+        expect(await client.register('小明')).toEqual(failed('RATE_LIMITED'))
+        expect(await client.register('小明')).toEqual(failed('RATE_LIMITED'))
+        expect(server.calls).toEqual(['verify', 'verify'])
+        expect(state()).toMatchObject({ phase: 'signed-out', connection: { status: 'idle' } })
+
+        server.answers.clear()
+        expect(await client.register('小明')).toEqual(OK)
+        await serveLobby(HONG)
+        expect(state()).toMatchObject({ phase: 'lobby', player: HONG })
+      })
+    })
+
+    it('is left alone by a registration whose verify is answered together with dispose()', async () => {
+      const { client } = setup()
+      client.start()
+      await settle()
+      useOtherTab()
+      server.calls.length = 0
+      let reply!: (response: Response) => void
+      server.answers.set('verify', () => new Promise(resolve => (reply = resolve)))
+      const registering = track(client.register('小明'))
+      await settle()
+      reply(Response.json({ valid: false }))
+      client.dispose()
+      await settle()
+      expect(registering.result).toEqual(failed('NOT_CONNECTED'))
+      expect(server.calls).toEqual(['verify'])
+      expect(owner()).toBe('other-tab')
+    })
+
+    it('is asked for only once when the registration itself has failed', async () => {
+      const { client } = setup()
+      client.start()
+      await settle()
+      useOtherTab()
+      server.calls.length = 0
+      server.answers.set('register', () => errorResponse(503, 'INTERNAL_ERROR'))
+      expect(await client.register('小明')).toEqual(failed('INTERNAL_ERROR'))
+      server.answers.clear()
+      expect(await client.register('小明')).toEqual(OK)
+      expect(server.calls.slice(0, 3)).toEqual(['verify', 'register', 'register'])
+    })
+  })
+
+  it.each([
+    [
+      'without access to the storage',
+      () => {
+        throw new DOMException('', 'SecurityError')
+      }
+    ],
+    ['when the storage forgets everything', () => null]
+  ])('reconnects by itself %s', async (_, access) => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(access)
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(access)
+    const { client, state } = await inRoom()
+    const ready = track(client.setReady(true))
     server.socket.drop()
     await pass(500)
     await serveRoom(playing())
+    expect(server.calls).toEqual(['verify', `ticket ${ROOM}`, `ticket ${ROOM}`])
     expect(state().connection.status).toBe('synced')
+    await ack(lastFrame())
+    expect(ready.result).toEqual(OK)
   })
 })
 

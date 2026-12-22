@@ -52,7 +52,10 @@ function describeRetract(
 function describeSeat(previous: RoomStateView, next: RoomStateView): GomokuEvent[] {
   const events: GomokuEvent[] = []
   if (previous.self.role === 'spectator' && next.self.role !== 'spectator') {
-    events.push({ type: 'seat_taken', color: deriveGameView(next).selfColor })
+    // With a finished match on the board, the view knows the colours of that one. The next match can
+    // give the same player the other colour.
+    const color = next.matchId === null ? deriveGameView(next).selfColor : null
+    events.push({ type: 'seat_taken', color })
   }
   if (previous.self.role !== 'host' && next.self.role === 'host') {
     events.push({ type: 'became_host' })
