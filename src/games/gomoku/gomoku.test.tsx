@@ -1,10 +1,10 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { roomState, serverFrames } from '@shared/gomoku/fixtures'
 import type { RoomStateView } from '@shared/gomoku/protocol'
 import { createGomokuClient } from './client/client'
-import { FakeServer } from './client/fake-server'
+import { errorResponse, FakeServer, type FakeSession } from './client/fake-server'
 import { GomokuClientProvider } from './client/react'
 import { Gomoku } from './gomoku'
 
@@ -36,8 +36,10 @@ const settle = (action = () => {}) =>
     await vi.advanceTimersByTimeAsync(0)
   })
 
-async function openPage(roomId: string | null) {
-  server.session = { playerId, nickname, roomId }
+const signedIn = (roomId: string | null): FakeSession => ({ playerId, nickname, roomId })
+
+async function openPage(session: FakeSession | null) {
+  server.session = session
   const client = createGomokuClient({ fetch: server.fetch, createSocket: server.createSocket })
   render(
     <MemoryRouter>
@@ -102,7 +104,7 @@ describe('a room in which another tab may have started a match', () => {
   }
 
   it('is not left because the player had wanted to leave the waiting room', async () => {
-    await openPage(ROOM)
+    await openPage(signedIn(ROOM))
     await enterRoom(WAITING_ROOM)
     server.isOnline = false
     await loseConnection()
@@ -120,7 +122,7 @@ describe('a room in which another tab may have started a match', () => {
   })
 
   it('is not left by calling off the join that had led there', async () => {
-    await openPage(null)
+    await openPage(signedIn(null))
     await enterLobby()
     await click(`观战 ${roomState.name}`)
     const { requestId } = JSON.parse(sent('join_room')[0]) as { requestId: string }
@@ -138,5 +140,43 @@ describe('a room in which another tab may have started a match', () => {
     expect(button('取消')).toBeNull()
     await expectQuestionBeforeLeaving()
     await expectMatchToGoOn()
+  })
+})
+
+describe('a page on the sign-in screen that is older than the server', () => {
+  const expectNotice = () => {
+    expect(screen.getByText('游戏已更新，刷新后即可继续')).toBeInTheDocument()
+    expect(button('刷新页面')).toBeInTheDocument()
+  }
+
+  it('does not end the match of a newer tab', async () => {
+    await openPage(null)
+    server.session = signedIn(ROOM)
+    localStorage.setItem('gomoku_tab', 'newer-tab')
+    await click('进入游戏')
+    expect(server.calls.at(-1)).toBe(`ticket ${ROOM}`)
+    await settle(() => {
+      server.socket.open()
+      server.socket.drop(4005)
+    })
+    expectNotice()
+
+    await click('退出登录')
+    expect(server.calls).not.toContain('logout')
+    expect(server.session).toEqual(signedIn(ROOM))
+  })
+
+  it('asks for a reload instead of registering again and again', async () => {
+    await openPage(null)
+    server.answers.set('register', () => errorResponse(400, 'PROTOCOL_MISMATCH'))
+    await click('进入游戏')
+    expectNotice()
+
+    await click('进入游戏')
+    await settle(() => fireEvent.submit(screen.getByRole('textbox')))
+    // Longer than any toast
+    await settle(() => vi.advanceTimersByTime(60_000))
+    expect(server.calls).toEqual(['verify', 'register'])
+    expectNotice()
   })
 })

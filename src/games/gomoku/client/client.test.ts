@@ -482,6 +482,50 @@ describe('the session', () => {
     expect(state().phase).toBe('signed-out')
   })
 
+  it('sends nothing more after a registration that was refused as outdated', async () => {
+    const { client, state } = await signedOut()
+    server.answers.set('register', () => errorResponse(400, 'PROTOCOL_MISMATCH'))
+    expect(await client.register('小明')).toEqual(failed('PROTOCOL_MISMATCH'))
+    const outdated = { phase: 'signed-out', connection: { status: 'outdated' } }
+    expect(state()).toMatchObject(outdated)
+
+    server.answers.clear()
+    server.calls.length = 0
+    // Not even to ask whose session it is by now.
+    useOtherTab()
+    expect(await client.register('小明')).toEqual(failed('PROTOCOL_MISMATCH'))
+    expect(await client.signOut()).toEqual(failed('PROTOCOL_MISMATCH'))
+    void client.leaveRoom()
+    client.resume()
+    client.start()
+    goOffline()
+    comeOnline()
+    becomeVisible()
+    await pass(60_000)
+    expect(server.calls).toEqual([])
+    expect(server.sockets).toHaveLength(0)
+    expect(state()).toMatchObject(outdated)
+  })
+
+  it.each([
+    ['outdated', 4005, 'outdated', failed('PROTOCOL_MISMATCH')],
+    ['replaced', 4002, 'idle', OK]
+  ])(
+    'signs out a page that was %s before the logout was answered',
+    async (_, closeCode, status, registration) => {
+      const { client, state } = await inLobby()
+      let reply!: (response: Response) => void
+      server.answers.set('logout', () => new Promise(resolve => (reply = resolve)))
+      const signingOut = track(client.signOut())
+      server.socket.drop(closeCode)
+      reply(new Response(null, { status: 204 }))
+      await settle()
+      expect(signingOut.result).toEqual(OK)
+      expect(state()).toMatchObject({ phase: 'signed-out', player: null, connection: { status } })
+      expect(await client.register('小明')).toEqual(registration)
+    }
+  )
+
   it.each([
     ['closes the socket with 4006', () => server.socket.drop(4006)],
     [
@@ -1294,13 +1338,18 @@ describe('losing the connection in a room', () => {
     const ready = track(client.setReady(true))
     server.socket.drop(4005)
     expect(state()).toMatchObject({ phase: 'room', connection: { status: 'outdated' } })
+    server.calls.length = 0
+    goOffline()
     comeOnline()
     becomeVisible()
     client.resume()
+    client.start()
     // Not even to take the session back from another tab.
     useOtherTab()
     client.resume()
+    expect(await client.leaveRoom()).toEqual(failed('NOT_CONNECTED'))
     await pass(60_000)
+    expect(server.calls).toEqual([])
     expect(server.sockets).toHaveLength(1)
     expect(ready.result).toEqual(failed('PROTOCOL_MISMATCH'))
     expect(state().connection.status).toBe('outdated')
@@ -2031,13 +2080,76 @@ describe('several tabs', () => {
       expect(state().phase).toBe('signed-out')
     })
 
-    it('does not make an outdated page connect again', async () => {
+    it('is not ended by an outdated page that has taken it over', async () => {
+      const { client, state } = setup()
+      client.start()
+      await settle()
+      useOtherTab()
+      server.session = { ...HONG, roomId: ROOM }
+      expect(await client.register('小明')).toEqual(OK)
+      await settle()
+      server.socket.open()
+      server.socket.drop(4005)
+      expect(state()).toMatchObject({ phase: 'lobby', connection: { status: 'outdated' } })
+      expect(await client.signOut()).toEqual(failed('PROTOCOL_MISMATCH'))
+      expect(server.calls).not.toContain('logout')
+      expect(server.session).toEqual({ ...HONG, roomId: ROOM })
+    })
+
+    it('is given back by an outdated page, so that the other tab reconnects by itself', async () => {
+      const outdated = setup()
+      outdated.client.start()
+      await settle()
+      const { state } = await inRoom()
+      const { socket } = server
+      expect(await outdated.client.register('小明')).toEqual(OK)
+      await settle()
+      expect(server.sockets).toHaveLength(2)
+      server.socket.open()
+      server.socket.drop(4005)
+      expect(state().connection.status).toBe('synced')
+
+      socket.drop()
+      await pass(500)
+      await serveRoom(playing())
+      expect(state()).toMatchObject({ phase: 'room', connection: { status: 'synced' } })
+    })
+
+    it.each([
+      ['nobody else has claimed it', () => {}, null],
+      ['another tab has claimed it meanwhile', useOtherTab, 'other-tab']
+    ])('is given up with a refused registration only if %s', async (_, claim, expected) => {
+      const { client, state } = setup()
+      client.start()
+      await settle()
+      server.answers.set('register', () => {
+        claim()
+        return errorResponse(400, 'PROTOCOL_MISMATCH')
+      })
+      expect(await client.register('小明')).toEqual(failed('PROTOCOL_MISMATCH'))
+      expect(state().connection.status).toBe('outdated')
+      expect(owner()).toBe(expected)
+    })
+
+    it('stays with the tab that has claimed it before this page turns out to be outdated', async () => {
+      const { state } = await inLobby()
+      useOtherTab()
+      server.socket.drop(4005)
+      expect(state().connection.status).toBe('outdated')
+      expect(owner()).toBe('other-tab')
+    })
+
+    it.each([
+      ['is open', () => {}],
+      ['has closed again', closeOtherTab]
+    ])('is not even looked into by an outdated page when the other tab %s', async (_, end) => {
       const { client, state } = await inLobby()
       server.socket.drop(4005)
       useOtherTab()
-      closeOtherTab()
+      end()
       server.calls.length = 0
-      expect(await client.signOut()).toEqual(failed('NOT_CONNECTED'))
+      expect(await client.signOut()).toEqual(failed('PROTOCOL_MISMATCH'))
+      client.resume()
       await pass(60_000)
       expect(server.calls).toEqual([])
       expect(state().connection.status).toBe('outdated')

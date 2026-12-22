@@ -50,4 +50,17 @@ describe('SignIn', () => {
     await user.click(enter())
     expect(client.calls).toHaveLength(2)
   })
+
+  it('takes no name while the page is outdated', async () => {
+    const { client, user } = renderGomoku({
+      phase: 'signed-out',
+      connection: { status: 'outdated', attempt: 0, retryAt: null }
+    })
+    expect(screen.getByRole('button', { name: '刷新页面' })).toBeInTheDocument()
+    await user.click(enter())
+    await user.click(field())
+    await user.keyboard('小明{Enter}')
+    expect(field()).toHaveValue('小明')
+    expect(client.calls).toEqual([])
+  })
 })

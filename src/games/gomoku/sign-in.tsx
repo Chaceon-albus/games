@@ -4,12 +4,13 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { StoneDisc } from './board/stone'
-import { useGomokuClient } from './client/react'
+import { useGomokuClient, useGomokuState } from './client/react'
 import { reportFailure } from './errors'
 import { fitsNickname, randomNickname } from './nickname'
 
 export function SignIn() {
   const client = useGomokuClient()
+  const isOutdated = useGomokuState(state => state.connection.status === 'outdated')
   const [nickname, setNickname] = useState(randomNickname)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -65,7 +66,7 @@ export function SignIn() {
           最多 10 个汉字或 20 个字母
         </p>
 
-        <Button type="submit" blocked={isSubmitting} className="mt-6 h-11 w-full">
+        <Button type="submit" blocked={isSubmitting || isOutdated} className="mt-6 h-11 w-full">
           {isSubmitting ? '正在进入…' : '进入游戏'}
         </Button>
       </form>

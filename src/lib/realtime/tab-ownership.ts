@@ -40,7 +40,7 @@ export class TabOwnership {
     return owner === this.#tabId ? 'kept' : 'taken'
   }
 
-  /** The tab is about to close. */
+  /** The tab is about to close, or cannot use the session any more. */
   release(): void {
     if (this.#read() !== this.#tabId) return
     try {

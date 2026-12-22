@@ -213,10 +213,11 @@ describe('Lobby', () => {
     expect(client.calls).toEqual([['signOut']])
   })
 
-  it('does not sign out while another page is in charge, which may have another player', async () => {
-    const { client, user } = renderLobby([], {
-      connection: { status: 'replaced', attempt: 0, retryAt: null }
-    })
+  it.each([
+    ['another page is in charge, which may have another player', 'replaced'],
+    ['the page is outdated, as a newer one may be using the session', 'outdated']
+  ] as const)('does not sign out while %s', async (_, status) => {
+    const { client, user } = renderLobby([], { connection: { status, attempt: 0, retryAt: null } })
     await user.click(button('退出登录'))
     expect(client.calls).toEqual([])
   })

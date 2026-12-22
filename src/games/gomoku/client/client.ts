@@ -245,6 +245,7 @@ class Client implements GomokuClient {
   // Session
 
   register(nickname: string): Promise<ActionResult> {
+    if (this.#halted === 'outdated') return refuse('PROTOCOL_MISMATCH')
     if (!this.#run || this.#state.phase !== 'signed-out') return refuse('NOT_CONNECTED')
     const cleaned = normalizeNickname(nickname)
     if (!cleaned) return refuse('INVALID_NICKNAME')
@@ -273,7 +274,10 @@ class Client implements GomokuClient {
 
     const answer = await this.#api.register(nickname, signal)
     if (signal.aborted) return failure('NOT_CONNECTED')
-    if (!answer.ok) return answer
+    if (!answer.ok) {
+      if (answer.code === 'PROTOCOL_MISMATCH') this.#halt('outdated', answer.code)
+      return answer
+    }
 
     this.#ownership.claim()
     this.#mustVerify = false
@@ -284,6 +288,9 @@ class Client implements GomokuClient {
 
   signOut(): Promise<ActionResult> {
     if (!this.#run) return refuse('NOT_CONNECTED')
+    // Even if this page owns the session, it may have taken it over from a newer one, and cannot see
+    // the match that would end with it.
+    if (this.#halted === 'outdated') return refuse('PROTOCOL_MISMATCH')
     if (this.#state.phase === 'signed-out') return Promise.resolve(OK)
     if (this.#logout) return this.#logout
     // The tabs share one cookie. The session behind it can be in use in another tab, or belong to
@@ -298,7 +305,10 @@ class Client implements GomokuClient {
     if (signal.aborted) return failure('NOT_CONNECTED')
     this.#logout = null
     if (!answer.ok && answer.code !== 'INVALID_SESSION' && !this.#isRevoked) return answer
+    const isOutdated = this.#halted === 'outdated'
     this.#reset('signed-out', 'NOT_CONNECTED')
+    // Only a reload changes that.
+    if (isOutdated) this.#halt('outdated', 'PROTOCOL_MISMATCH')
     return OK
   }
 
@@ -654,7 +664,7 @@ class Client implements GomokuClient {
     // Starting over would only put off the answer, unless the claim has just turned out to be gone:
     // then the attempt under way may have been answered before the other tab did something.
     const isFindingOut = ownership === 'kept' && this.#connection.status === 'connecting'
-    if (this.#mustVerify && !isFindingOut && !this.#halted) this.#connection.connect()
+    if (this.#mustVerify && !isFindingOut) this.#connection.connect()
     return !this.#mustVerify
   }
 
@@ -781,6 +791,8 @@ class Client implements GomokuClient {
 
   #halt(reason: 'replaced' | 'outdated', code: ClientErrorCode): void {
     this.#halted = reason
+    // An outdated page cannot use the session, and a newer one has to be able to reconnect.
+    if (reason === 'outdated') this.#ownership.release()
     this.#abandonCalls(code)
     this.#set({ enteringRoomId: null })
     this.#connection.stop(code)

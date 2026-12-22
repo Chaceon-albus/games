@@ -30,8 +30,8 @@ export function Lobby() {
         </span>
         <IconButton
           label="退出登录"
-          // The page that has taken over may have signed in somebody else.
-          blocked={isEntering || status === 'replaced'}
+          // Another page may be using the session, even for somebody else.
+          blocked={isEntering || status === 'replaced' || status === 'outdated'}
           onClick={() => void reportFailure(client.signOut())}
         >
           <LogOut />
