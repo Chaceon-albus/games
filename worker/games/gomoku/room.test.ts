@@ -950,6 +950,19 @@ describe('a lost connection', () => {
     expect(host!.closed).toBeNull()
     expect(await opponent!.untilClosed()).toMatchObject({ code: 1001 })
   })
+
+  it('is noticed by the audit when the room does not even have the socket any more', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    await runInDurableObject(roomStub(roomId), (_, ctx) => {
+      const isHost = (ws: WebSocket) =>
+        (ws.deserializeAttachment() as Attachment).connection.playerId === players[0]!.playerId
+      // Sockets without an attachment do not count.
+      ctx.getWebSockets().find(isHost)!.serializeAttachment(null)
+    })
+    await runRoomAlarm(roomId)
+    await untilOffline(sockets[1]!, 'host')
+    expect(await alarmTime(roomId)).toBe(Date.now() + DISCONNECT_GRACE_MS)
+  })
 })
 
 describe('recovery', () => {
@@ -1023,6 +1036,73 @@ describe('recovery', () => {
     expect(await late.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
     expect(late.frames).toMatchObject([{ data: { code: 'NOT_ROOM_MEMBER' } }])
     await sockets[1]!.untilState('the host seat', state => state.self.role === 'host')
+  })
+
+  it('tries as often when the audit finds a silent host who is ready', async () => {
+    captureErrors()
+    const { roomId, sockets } = await openRoom(['甲', '乙'])
+    const [host, opponent] = sockets
+    expect(await host!.request('toggle_ready', { ready: true })).toBe('ok')
+    advance(WAITING_AUDIT_INTERVAL_MS)
+    expect(await opponent!.request('send_chat', { text: '在吗' })).toBe('ok')
+    const fault = await failSave(roomId, ({ game }) => game.host!.offlineUntil !== null)
+    await runRoomAlarm(roomId)
+    expect(fault.hasFired).toBe(true)
+    await untilOffline(opponent!, 'host')
+    expect(await host!.untilClosed()).toMatchObject({ code: 1001 })
+    expect(await alarmTime(roomId)).toBe(Date.now() + DISCONNECT_GRACE_MS)
+
+    // No match starts against somebody who is not there.
+    advance(ROOM_ACTION_INTERVAL_MS)
+    expect(await opponent!.request('toggle_ready', { ready: true })).toBe('ok')
+    expect(opponent!.state).toMatchObject({
+      status: 'waiting',
+      host: { isOffline: true, isReady: false }
+    })
+    advance(DISCONNECT_GRACE_MS - ROOM_ACTION_INTERVAL_MS)
+    await runRoomAlarm(roomId)
+    await opponent!.untilState('the host seat', state => state.self.role === 'host')
+  })
+
+  it('counts the minute of silent members of a match from the audit that found them', async () => {
+    captureErrors()
+    const table = await openRoom(['甲', '乙', '丙'])
+    const { roomId, sockets } = table
+    const [host, opponent, spectator] = sockets
+    await startMatch(table)
+    advance(SOCKET_SILENCE_TIMEOUT_MS - 1)
+    expect(await host!.place(7, 7)).toBe('ok')
+    advance(1)
+    const fault = await failSave(roomId, ({ game }) => game.opponent!.offlineUntil !== null)
+    await runRoomAlarm(roomId)
+    expect(fault.hasFired).toBe(true)
+    await host!.untilState('two silent members offline', state => {
+      return state.opponent!.isOffline && state.spectators[0]!.isOffline
+    })
+    for (const socket of [opponent!, spectator!]) {
+      expect(await socket.untilClosed()).toMatchObject({ code: 1001 })
+    }
+    expect(await alarmTime(roomId)).toBe(Date.now() + DISCONNECT_GRACE_MS)
+
+    // After that minute their places are gone, even if the alarm is late.
+    advance(DISCONNECT_GRACE_MS)
+    expect(await host!.request('send_chat', { text: '喂' })).toBe('ok')
+    expect(host!.state).toMatchObject({ opponent: null, spectators: [], matchId: null })
+  })
+
+  it('repeats an audit soon that cannot save what it has found', async () => {
+    captureErrors()
+    const { roomId, sockets } = await openRoom(['甲', '乙'])
+    advance(WAITING_AUDIT_INTERVAL_MS)
+    expect(await sockets[1]!.request('send_chat', { text: '在吗' })).toBe('ok')
+    await failSave(roomId, ({ game }) => game.host!.offlineUntil !== null, Infinity)
+    await runRoomAlarm(roomId)
+    expect(await alarmTime(roomId)).toBe(Date.now() + PEER_RETRY_DELAY_MS)
+
+    vi.restoreAllMocks()
+    advance(PEER_RETRY_DELAY_MS)
+    await runRoomAlarm(roomId)
+    await untilOffline(sockets[1]!, 'host')
   })
 
   it('notices with the next event that the end of a connection could not be saved twice', async () => {

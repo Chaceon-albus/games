@@ -364,7 +364,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
    */
   protected override checkState(): void {
     if (!this.room) return
-    this.dropLostConnections(Infinity)
+    this.dropLostConnections()
     this.clock.check()
     this.reportSoon()
   }
@@ -389,7 +389,9 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
   override alarm(): Promise<void> {
     return this.clock.handle(async () => {
       this.prepare()
-      if (this.room) this.dropLostConnections(SOCKET_SILENCE_TIMEOUT_MS)
+      this.closeSilentSockets()
+      // Last, because it throws if an end can still not be saved. Then the alarm comes back soon.
+      if (this.room) this.dropLostConnections()
       await this.flushReport()
     })
   }
@@ -413,19 +415,21 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     return Math.min(latest, Math.max(suspicious, now + MIN_AUDIT_INTERVAL_MS))
   }
 
-  /** Finds connected members whose socket has disappeared or has been silent for too long. */
-  private dropLostConnections(maxSilence: number): void {
-    const now = Date.now()
-    const sockets = new Map(
-      this.currentSockets().map(socket => [socket.connection.playerId, socket])
-    )
+  /** Closes sockets whose peer has gone without a close event. The rest is up to `disconnect`. */
+  private closeSilentSockets(): void {
+    const latestSign = Date.now() - SOCKET_SILENCE_TIMEOUT_MS
+    for (const { ws, lastSeenAt } of this.openSockets()) {
+      if (lastSeenAt <= latestSign) this.disconnect(ws, IDLE_TIMEOUT)
+    }
+  }
+
+  /** Finds members who count as connected although their socket has disappeared. */
+  private dropLostConnections(): void {
+    const connected = new Set(this.currentSockets().map(({ connection }) => connection.playerId))
     const lost = membersOf(this.room!.game)
-      .filter(({ offlineUntil }) => offlineUntil === null)
-      .map(({ playerId }) => ({ playerId, socket: sockets.get(playerId) }))
-      .filter(({ socket }) => !socket || now - socket.lastSeenAt >= maxSilence)
-    if (lost.length === 0) return
-    this.startGracePeriod(lost.map(({ playerId }) => playerId))
-    for (const { socket } of lost) if (socket) this.disconnect(socket.ws, IDLE_TIMEOUT)
+      .filter(({ playerId, offlineUntil }) => offlineUntil === null && !connected.has(playerId))
+      .map(({ playerId }) => playerId)
+    if (lost.length > 0) this.startGracePeriod(lost)
   }
 
   private startGracePeriod(playerIds: string[]): void {
