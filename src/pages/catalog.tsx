@@ -29,7 +29,8 @@ export function CatalogPage() {
 
 function GomokuCard() {
   // The game is a chunk of its own. By the time of the click it has usually arrived.
-  const preload = () => void loadGomokuPage()
+  // If it has not, following the link asks again and shows what went wrong.
+  const preload = () => void loadGomokuPage().catch(() => {})
   return (
     <Link
       to="/gomoku/"
