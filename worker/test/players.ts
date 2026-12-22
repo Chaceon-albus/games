@@ -4,6 +4,7 @@ import {
   PROTOCOL_VERSION,
   serverFrameSchema,
   type ChatMessage,
+  type RegisterRequest,
   type RequestAction,
   type RoomConfig,
   type RoomStateView,
@@ -32,6 +33,11 @@ export function post(
       body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body)
     })
   )
+}
+
+/** The body of a registration, as a page of this release sends it. */
+export function registration(nickname: string): RegisterRequest {
+  return { protocolVersion: PROTOCOL_VERSION, nickname }
 }
 
 /** Moves the clock of the tests and the objects. Alarms have to be run by hand. */
@@ -194,7 +200,7 @@ export class Player {
   ) {}
 
   static async register(nickname: string, cookie?: string): Promise<Player> {
-    const response = await post('register', { body: { nickname }, cookie })
+    const response = await post('register', { body: registration(nickname), cookie })
     expect(response.status).toBe(200)
     const [session] = response.headers.get('Set-Cookie')!.split(';')
     const { playerId } = await response.json<{ playerId: string }>()

@@ -1,8 +1,10 @@
 import {
   errorResponseSchema,
+  PROTOCOL_VERSION,
   registerResponseSchema,
   ticketResponseSchema,
   verifyResponseSchema,
+  type RegisterRequest,
   type RegisterResponse,
   type TicketRequest,
   type TicketResponse,
@@ -31,8 +33,10 @@ export function createGomokuApi(options: { fetch: typeof fetch; origin: string }
     })
 
   return {
-    register: async (nickname, signal) =>
-      readAnswer(await post('register', { nickname }, signal), registerResponseSchema),
+    register: async (nickname, signal) => {
+      const body: RegisterRequest = { protocolVersion: PROTOCOL_VERSION, nickname }
+      return readAnswer(await post('register', body, signal), registerResponseSchema)
+    },
     verify: async signal =>
       readAnswer(await post('verify', undefined, signal), verifyResponseSchema),
     issueTicket: async (target, signal) =>

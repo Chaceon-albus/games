@@ -1,11 +1,12 @@
 import { MAX_HTTP_BODY_BYTES, TICKET_TTL_MS } from '@shared/gomoku/limits'
+import { PROTOCOL_VERSION } from '@shared/gomoku/protocol'
 import { reset } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import app from './index'
 import { GomokuLobby } from './lobby/lobby'
 import { captureErrors } from './test/faults'
-import { ORIGIN, Player, post } from './test/players'
+import { openRoom, ORIGIN, Player, playMoves, post, registration, startMatch } from './test/players'
 
 const POST_ROUTES = ['register', 'verify', 'ticket', 'logout']
 
@@ -54,19 +55,20 @@ describe('API routes', () => {
 
   it.each(POST_ROUTES)('accept %s from the same origin only', async route => {
     const player = await Player.register('甲')
+    const body = JSON.stringify(registration('乙'))
     const url = `${ORIGIN}/api/v1/gomoku/${route}`
     const foreign = ['https://evil.example', 'http://games.example', `${ORIGIN}:8443`, 'null', '']
     for (const origin of [undefined, ...foreign]) {
       const headers = new Headers({ Cookie: player.cookie })
       if (origin !== undefined) headers.set('Origin', origin)
-      const request = new Request(url, { method: 'POST', headers, body: '{"nickname":"乙"}' })
+      const request = new Request(url, { method: 'POST', headers, body })
       await expectError(await exports.default.fetch(request), 403, 'FORBIDDEN_ORIGIN')
     }
     expect(await player.verify()).toMatchObject({ valid: true })
   })
 
   it.each(POST_ROUTES)('limit the body of %s', async route => {
-    const body = JSON.stringify({ nickname: 'x'.repeat(MAX_HTTP_BODY_BYTES) })
+    const body = registration('x'.repeat(MAX_HTTP_BODY_BYTES))
     await expectError(await post(route, { body }), 413, 'INVALID_PAYLOAD')
   })
 
@@ -91,7 +93,9 @@ describe('API routes', () => {
     ['register', undefined],
     ['register', '{'],
     ['register', {}],
-    ['register', { nickname: 7 }],
+    ['register', { protocolVersion: PROTOCOL_VERSION }],
+    ['register', { protocolVersion: PROTOCOL_VERSION, nickname: 7 }],
+    ['register', { protocolVersion: String(PROTOCOL_VERSION), nickname: '乙' }],
     ['ticket', undefined],
     ['ticket', { target: 'somewhere' }],
     ['ticket', { target: 'room' }],
@@ -112,7 +116,8 @@ describe('API routes', () => {
     vi.spyOn(GomokuLobby.prototype, 'issueTicket').mockImplementation(unreachable)
     vi.spyOn(GomokuLobby.prototype, 'logout').mockImplementation(unreachable)
     for (const route of POST_ROUTES) {
-      const response = await post(route, { body: { nickname: '乙', target: 'lobby' }, cookie })
+      const body = { ...registration('乙'), target: 'lobby' }
+      const response = await post(route, { body, cookie })
       expect(response.headers.get('Set-Cookie')).toBeNull()
       await expectError(response, 503, 'INTERNAL_ERROR')
     }
@@ -121,7 +126,7 @@ describe('API routes', () => {
 
 describe('the session', () => {
   it('lives in a cookie that no script and no other site can use', async () => {
-    const response = await post('register', { body: { nickname: ' 小\u202e明 ' } })
+    const response = await post('register', { body: registration(' 小\u202e明 ') })
     expect(response.status).toBe(200)
     const cookie = response.headers.get('Set-Cookie')!
     expect(cookie).toMatch(/^gomoku_session=[A-Za-z0-9_-]{43};/)
@@ -147,14 +152,14 @@ describe('the session', () => {
   ] as const)('is marked secure or not on %s in %s: %s', async (origin, environment, isSecure) => {
     const response = await app.request(
       `${origin}/api/v1/gomoku/register`,
-      { method: 'POST', headers: { Origin: origin }, body: '{"nickname":"甲"}' },
+      { method: 'POST', headers: { Origin: origin }, body: JSON.stringify(registration('甲')) },
       { ...env, ENVIRONMENT: environment }
     )
     expect(response.headers.get('Set-Cookie')!.includes('; Secure')).toBe(isSecure)
   })
 
   it('needs a nickname', async () => {
-    const response = await post('register', { body: { nickname: ' \u202e ' } })
+    const response = await post('register', { body: registration(' \u202e ') })
     expect(response.headers.get('Set-Cookie')).toBeNull()
     await expectError(response, 400, 'INVALID_NICKNAME')
   })
@@ -169,6 +174,24 @@ describe('the session', () => {
       nickname: '乙',
       roomId: null
     })
+  })
+
+  it.each([
+    ['the previous application', { nickname: '乙' }, 'INVALID_PAYLOAD'],
+    ['another release', { protocolVersion: 1, nickname: '乙' }, 'PROTOCOL_MISMATCH']
+  ])('is not replaced by a page of %s, nor is its match void', async (_, body, code) => {
+    const table = await openRoom(['甲', '丙'])
+    await startMatch(table)
+    const player = table.players[0]!
+    const response = await post('register', { body, cookie: player.cookie })
+    expect(response.headers.get('Set-Cookie')).toBeNull()
+    await expectError(response, 400, code)
+    expect(await player.roomId()).toBe(table.roomId)
+    await playMoves(table, [
+      [7, 7],
+      [8, 8]
+    ])
+    expect(table.sockets.map(socket => socket.closed)).toEqual([null, null])
   })
 
   it('is verified without ever touching the cookie', async () => {

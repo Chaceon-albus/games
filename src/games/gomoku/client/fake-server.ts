@@ -1,4 +1,9 @@
-import type { ErrorCode, TicketRequest } from '@shared/gomoku/protocol'
+import {
+  PROTOCOL_VERSION,
+  registerRequestSchema,
+  type ErrorCode,
+  type TicketRequest
+} from '@shared/gomoku/protocol'
 import { FakeSocket } from '@/lib/realtime/fake-socket'
 
 export type Route = 'register' | 'verify' | 'ticket' | 'logout'
@@ -54,7 +59,8 @@ export class FakeServer {
   #answer(route: Route, body: unknown): Response {
     switch (route) {
       case 'register': {
-        const { nickname } = body as { nickname: string }
+        const { protocolVersion, nickname } = registerRequestSchema.parse(body)
+        if (protocolVersion !== PROTOCOL_VERSION) return errorResponse(400, 'PROTOCOL_MISMATCH')
         this.session = { playerId: REGISTERED_ID, nickname, roomId: null }
         return Response.json({ playerId: REGISTERED_ID, nickname })
       }

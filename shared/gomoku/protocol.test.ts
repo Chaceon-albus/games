@@ -3,6 +3,8 @@ import { clientFrames, roomState, serverFrames } from './fixtures'
 import {
   authenticateFrameSchema,
   lobbyClientFrameSchema,
+  PROTOCOL_VERSION,
+  registerRequestSchema,
   requestEnvelopeSchema,
   roomClientFrameSchema,
   roomStateViewSchema,
@@ -170,6 +172,15 @@ describe('server frames', () => {
 })
 
 describe('HTTP bodies', () => {
+  it.each([
+    ['without a version', false, { nickname: '小明' }],
+    ['with this version', true, { protocolVersion: PROTOCOL_VERSION, nickname: '小明' }],
+    // It has to parse, so that the mismatch can be reported as one.
+    ['with another version', true, { protocolVersion: 1, nickname: '小明' }]
+  ])('registration %s: valid is %s', (_, valid, body) => {
+    expect(registerRequestSchema.safeParse(body).success).toBe(valid)
+  })
+
   it('needs a room id for a room ticket only', () => {
     expect(ticketRequestSchema.safeParse({ target: 'lobby' }).success).toBe(true)
     expect(ticketRequestSchema.safeParse({ target: 'room', roomId: '012345' }).success).toBe(true)

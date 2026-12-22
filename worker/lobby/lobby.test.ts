@@ -38,6 +38,7 @@ import {
   Player,
   playMoves,
   post,
+  registration,
   roomStub,
   settle,
   startMatch,
@@ -509,7 +510,7 @@ describe('signing out', () => {
     const fault = await runInDurableObject(lobbyStub(), (_, { storage }) => {
       return failWrite(storage, statement => statement.includes('DELETE FROM tickets'))
     })
-    const response = await post('register', { body: { nickname: '新' }, cookie: player.cookie })
+    const response = await post('register', { body: registration('新'), cookie: player.cookie })
     expect([fault.hasFired, response.status]).toEqual([true, 503])
     expect(await query('SELECT * FROM sessions')).toHaveLength(2)
     expect(await player.verify()).toMatchObject({ valid: true })

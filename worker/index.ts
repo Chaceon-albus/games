@@ -4,6 +4,7 @@ import {
   TICKET_TTL_MS
 } from '@shared/gomoku/limits'
 import {
+  PROTOCOL_VERSION,
   registerRequestSchema,
   roomIdSchema,
   ticketRequestSchema,
@@ -83,6 +84,12 @@ app.get('/api/v1/ping', c => c.json<PingResponse>({ status: 'healthy', message: 
 app.post('/api/v1/gomoku/register', requireSameOrigin, limitBody, async c => {
   const body = registerRequestSchema.safeParse(await readJson(c))
   if (!body.success) return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid body')
+  // Pages of the previous application and of older releases share this URL and the cookie. Without
+  // this check, one that is still open would end the session of a new tab, and void its match.
+  if (body.data.protocolVersion !== PROTOCOL_VERSION) {
+    const message = `This server speaks protocol version ${PROTOCOL_VERSION}`
+    return errorResponse(c, 400, 'PROTOCOL_MISMATCH', message)
+  }
   const nickname = normalizeNickname(body.data.nickname)
   if (!nickname) return errorResponse(c, 400, 'INVALID_NICKNAME', 'The nickname is empty')
   const session = await askLobby(c, async lobby => lobby.register(nickname, readSession(c)))

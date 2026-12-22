@@ -23,6 +23,8 @@ const connectionIdSchema = z.uuid()
 
 const countSchema = z.int().check(z.nonnegative())
 const axisSchema = z.int().check(z.gte(0), z.lt(BOARD_SIZE))
+// Any version parses, so that the server can answer one it does not speak with PROTOCOL_MISMATCH.
+const protocolVersionSchema = z.int().check(z.positive())
 
 export const stoneColorSchema = z.enum(['black', 'white'])
 export type StoneColor = z.infer<typeof stoneColorSchema>
@@ -104,12 +106,7 @@ export type CloseCode = (typeof CLOSE)[keyof typeof CLOSE]['code']
 
 export const authenticateFrameSchema = z.object({
   action: z.literal('authenticate'),
-  data: z.object({
-    // Any version parses, so that the server can answer one it does not speak with
-    // PROTOCOL_MISMATCH.
-    protocolVersion: z.int().check(z.positive()),
-    ticket: ticketSchema
-  })
+  data: z.object({ protocolVersion: protocolVersionSchema, ticket: ticketSchema })
 })
 export type AuthenticateFrame = z.infer<typeof authenticateFrameSchema>
 
@@ -399,7 +396,10 @@ export type ErrorResponse = z.infer<typeof errorResponseSchema>
 
 // Any string parses: normalizeNickname() decides, and its failure has a code of its own,
 // INVALID_NICKNAME.
-export const registerRequestSchema = z.object({ nickname: z.string() })
+export const registerRequestSchema = z.object({
+  protocolVersion: protocolVersionSchema,
+  nickname: z.string()
+})
 export type RegisterRequest = z.infer<typeof registerRequestSchema>
 
 export const registerResponseSchema = z.object({ playerId: playerIdSchema, nickname: z.string() })
