@@ -50,15 +50,16 @@ export function loseNextReportAnswer(): void {
 type Write = (statement: string, bindings: readonly unknown[]) => boolean
 
 /**
- * Lets the first write from now on for which `matches` returns true fail, in whichever object that
+ * Lets the first writes from now on for which `matches` returns true fail, in whichever object that
  * happens. Afterwards storage works again. Any object's storage will do as the sample, because they
  * all share one prototype.
  */
-export function failWrite(sample: DurableObjectStorage, matches: Write) {
+export function failWrite(sample: DurableObjectStorage, matches: Write, times = 1) {
   const fault = { hasFired: false, statement: '' }
+  let left = times
   const check = (statement: string, bindings: readonly unknown[] = []) => {
     if (fault.hasFired || !matches(statement, bindings)) return
-    fault.hasFired = true
+    fault.hasFired = --left === 0
     fault.statement = statement.trim().replace(/\s+/g, ' ')
     throw new Error('The write failed')
   }

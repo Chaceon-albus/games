@@ -77,6 +77,9 @@ type MatchFrame = Extract<RoomClientFrame, { data: { matchId: string } }>
 type ChatFrame = Extract<RoomClientFrame, { action: 'send_chat' }>
 type LeaveFrame = Extract<RoomClientFrame, { action: 'leave_room' }>
 
+/** By membershipId. An end is final, so it replaces the news that a visit goes on elsewhere. */
+type VisitNews = Map<string, 'ended' | 'superseded'>
+
 /**
  * One room: admission, seats, spectators, settings, matches, deadlines and broadcasts.
  *
@@ -97,12 +100,12 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
   /** The newest room that has ended while this object was in memory. */
   private lastClosedInstanceId = 0
   /**
-   * One set for every ticket that is being redeemed. It collects the visits that have ended by the
-   * time the lobby's answer about the ticket arrives, whoever ended them, because the answer may
-   * still speak of them as current. Memory is enough: the pending admission would not survive this
-   * object either.
+   * One map for every ticket that is being redeemed. It collects what happens to visits by the time
+   * the lobby's answer about the ticket arrives, because the answer may be out of date: they have
+   * ended, whoever ended them, or go on with a socket whose ticket is newer. Memory is enough: the
+   * pending admission would not survive this object either.
    */
-  private readonly endedDuringRedemption = new Set<Set<string>>()
+  private readonly redemptions = new Set<VisitNews>()
   private reporting: Promise<void> | null = null
   /** When to try again after the lobby could not be reached. Of interest while a report is due. */
   private reportRetryAt: number | null = null
@@ -114,9 +117,11 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     connectionId: string,
     ticket: string
   ): Promise<void> {
-    // Starts with the visits whose end the lobby may not have heard of yet.
-    const ended = new Set(this.room?.report.released)
-    this.endedDuringRedemption.add(ended)
+    const earlier = [...this.redemptions]
+    const news: VisitNews = new Map()
+    this.redemptions.add(news)
+    // The lobby may not have heard of the end of these yet.
+    this.rememberEnded(this.room?.report.released ?? [])
     let redemption: Redemption | RedemptionRefusal
     try {
       redemption = await getLobby(this.env).redeemRoomTicket(ticket, this.roomId)
@@ -124,7 +129,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
       // in on another socket. A deadline that has passed ends its visit only now.
       this.prepare()
     } finally {
-      this.endedDuringRedemption.delete(ended)
+      this.redemptions.delete(news)
     }
     if (!this.isAuthenticating(ws)) return
     if (!redemption.ok) {
@@ -132,14 +137,21 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
       const close = isTicketBad ? CLOSE.UNAUTHORIZED : CLOSE.ROOM_UNAVAILABLE
       return this.reject(ws, close, redemption)
     }
-    const refusal = ended.has(redemption.membershipId)
+    const { membershipId } = redemption
+    if (news.get(membershipId) === 'superseded') {
+      return this.disconnect(ws, CLOSE.SESSION_REPLACED)
+    }
+    const refusal = news.has(membershipId)
       ? refuse('NOT_ROOM_MEMBER', 'This visit has ended')
       : this.admit(ws, connectionId, redemption)
-    if (refusal) {
-      // The client will ask the lobby where it belongs, so the lobby should know first.
-      await this.flushReport()
-      this.reject(ws, CLOSE.ROOM_UNAVAILABLE, refusal)
+    if (!refusal) {
+      // Their answers are still to come, but this socket has the newer ticket.
+      for (const older of earlier) older.set(membershipId, 'superseded')
+      return
     }
+    // The client will ask the lobby where it belongs, so the lobby should know first.
+    await this.flushReport()
+    this.reject(ws, CLOSE.ROOM_UNAVAILABLE, refusal)
   }
 
   private admit(
@@ -331,7 +343,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
   }
 
   private rememberEnded(membershipIds: readonly string[]): void {
-    for (const ended of this.endedDuringRedemption) for (const id of membershipIds) ended.add(id)
+    for (const news of this.redemptions) for (const id of membershipIds) news.set(id, 'ended')
   }
 
   private isRoom(instanceId: number): boolean {

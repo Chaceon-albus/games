@@ -27,7 +27,7 @@ import {
   holdNextCheckIn,
   holdNextReconciliation,
   holdNextRelease,
-  holdNextReport,
+  holdNextRedemption,
   watchReports
 } from '../test/faults'
 import {
@@ -881,12 +881,16 @@ describe('a room that has gone silent', () => {
     const checkIn = holdNextCheckIn()
     const alarm = runDurableObjectAlarm(lobbyStub())
     await checkIn.untilHeld()
-    const report = holdNextReport()
-    const socket = await player.enterRoom(roomId)
+    // As long as the room has not admitted the creator, it cannot confirm the visit by a report.
+    const redemption = holdNextRedemption()
+    const socket = await player.connect(roomId)
+    await redemption.untilHeld()
+    expect(await visitOf(player)).toMatchObject({ state: 'reserved' })
     checkIn.release()
     expect(await alarm).toBe(true)
     expect(await player.roomId()).toBe(roomId)
-    report.release()
+    redemption.release()
+    await socket.until('the first snapshot', () => socket.snapshots.length > 0)
     expect(await socket.request('toggle_ready', { ready: true })).toBe('ok')
     await vi.waitFor(async () => {
       expect(await visitOf(player)).toMatchObject({ state: 'confirmed' })

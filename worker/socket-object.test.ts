@@ -231,16 +231,23 @@ describe('connections', () => {
     socket.close()
   })
 
-  it.each(['lobby', 'room'])(
-    'that another version of the code left in a hibernating %s have to start over',
-    async kind => {
+  it.each([
+    ['lobby', 'version'],
+    ['room', 'version'],
+    ['lobby', 'protocolVersion'],
+    ['room', 'protocolVersion']
+  ])(
+    'that a hibernating %s has kept from code with another %s have to start over',
+    async (kind, version) => {
       const { roomId, players, sockets } = await openRoom(['甲'])
       const isLobby = kind === 'lobby'
       const socket = isLobby ? await players[0]!.enterLobby() : sockets[0]!
       const stub = isLobby ? lobbyStub() : roomStub(roomId)
       await runInDurableObject(stub, (_, ctx) => {
         for (const ws of ctx.getWebSockets()) {
-          ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), version: 0 })
+          const attachment = ws.deserializeAttachment() as Record<string, unknown>
+          expect(attachment[version]).toEqual(expect.any(Number))
+          ws.serializeAttachment({ ...attachment, [version]: 1 })
         }
       })
       await evictDurableObject(stub)

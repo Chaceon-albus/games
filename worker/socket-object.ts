@@ -35,8 +35,9 @@ export type Reply = (
 ) & { readonly followUp?: () => void }
 
 // Sockets can stay connected through a code update while their object hibernates, so this has to
-// change together with the shape of the attachment.
-const ATTACHMENT_VERSION = 2
+// change together with the shape of the attachment. A new protocol version needs no change here,
+// because the attachment names the one that was agreed on.
+const ATTACHMENT_VERSION = 3
 
 /** Kept with the socket by the runtime, so it survives hibernation. */
 type Attachment<C extends Connection> =
@@ -262,6 +263,14 @@ export abstract class SocketObject<
       if (attachment?.phase === 'ready') this.handleDisconnect(attachment.connection)
     } catch (error) {
       this.fail('Disconnect', error)
+      // Others are waiting for this player, and the next event may be minutes away. The check after a
+      // failure finds the lost connection, so run it now. Only once, because a write that keeps
+      // failing usually means that the daily quota is used up.
+      try {
+        this.prepare()
+      } catch (error) {
+        this.fail('Second try of a disconnect', error)
+      }
     }
   }
 
@@ -284,13 +293,22 @@ export abstract class SocketObject<
   }
 
   private attach(ws: WebSocket, attachment: Attachment<C>): void {
-    ws.serializeAttachment({ version: ATTACHMENT_VERSION, ...attachment })
+    ws.serializeAttachment({
+      version: ATTACHMENT_VERSION,
+      protocolVersion: PROTOCOL_VERSION,
+      ...attachment
+    })
   }
 
-  /** Null for a socket whose attachment is gone or was written by another version of this code. */
+  /**
+   * Null for a socket whose attachment is gone or was written by another version of this code, or
+   * whose client speaks another version of the protocol.
+   */
   private attachmentOf(ws: WebSocket): Attachment<C> | null {
-    const attachment = ws.deserializeAttachment() as (Attachment<C> & { version: number }) | null
-    return attachment?.version === ATTACHMENT_VERSION ? attachment : null
+    const attachment = ws.deserializeAttachment() as
+      (Attachment<C> & { version: number; protocolVersion: number }) | null
+    if (attachment?.version !== ATTACHMENT_VERSION) return null
+    return attachment.protocolVersion === PROTOCOL_VERSION ? attachment : null
   }
 
   private sendReply(ws: WebSocket, envelope: RequestEnvelope | undefined, reply: Reply): void {

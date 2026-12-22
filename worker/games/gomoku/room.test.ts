@@ -112,12 +112,17 @@ async function deliverLate(roomId: string, attachment: Attachment, frame: object
   return sent
 }
 
-/** Lets one write of the room fail, the first that saves a document for which `matches` holds. */
-const failSave = (roomId: string, matches: (document: RoomDocument) => boolean) =>
+/** Lets the first writes of the room fail that save a document for which `matches` holds. */
+const failSave = (roomId: string, matches: (document: RoomDocument) => boolean, times = 1) =>
   runInDurableObject(roomStub(roomId), (_, { storage }) => {
-    return failWrite(storage, (statement, [document]) => {
-      return statement.includes('INTO room ') && matches(JSON.parse(document as string))
-    })
+    const isMatch = (statement: string, [document]: readonly unknown[]) =>
+      statement.includes('INTO room ') && matches(JSON.parse(document as string))
+    return failWrite(storage, isMatch, times)
+  })
+
+const storedDocument = (roomId: string) =>
+  runInDurableObject(roomStub(roomId), (_, { storage }) => {
+    return storage.sql.exec<{ document: string }>('SELECT document FROM room').one().document
   })
 
 describe('a match', () => {
@@ -571,6 +576,50 @@ describe('admission', () => {
     expect(await player.roomId()).toBeNull()
   })
 
+  it('is not taken over by an older socket whose ticket took longer to redeem', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const { roomId, players, sockets } = table
+    const redemption = holdNextRedemption()
+    const slow = await players[1]!.connect(roomId)
+    await redemption.untilHeld()
+    const quick = await players[1]!.enterRoom(roomId)
+    sockets[1] = quick
+    await startMatch(table)
+    const before = await vi.waitFor(async () => {
+      const document = await storedDocument(roomId)
+      const { report } = JSON.parse(document) as RoomDocument
+      expect(report.acknowledged).toBe(report.sequence)
+      return document
+    })
+
+    redemption.release()
+    expect(await slow.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
+    expect(slow.rawFrames).toEqual([])
+    expect(await storedDocument(roomId)).toBe(before)
+    await playMoves(table, [
+      [7, 7],
+      [8, 8]
+    ])
+    expect(quick.closed).toBeNull()
+  })
+
+  it('goes to the newer of two sockets whose tickets are redeemed at the same time', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    const redemptions = [holdNextRedemption(), holdNextRedemption()]
+    const older = await players[1]!.connect(roomId)
+    await redemptions[0]!.untilHeld()
+    const newer = await players[1]!.connect(roomId)
+    await redemptions[1]!.untilHeld()
+
+    redemptions[0]!.release()
+    await older.until('the first snapshot', () => older.snapshots.length > 0)
+    expect(await sockets[1]!.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
+    redemptions[1]!.release()
+    expect(await older.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
+    await newer.until('the first snapshot', () => newer.snapshots.length > 0)
+    expect(await newer.request('toggle_ready', { ready: true })).toBe('ok')
+  })
+
   it('is refused if the visit began and ended on another socket meanwhile', async () => {
     const { roomId, players, sockets } = await openRoom(['甲'])
     const player = await Player.register('乙')
@@ -956,15 +1005,38 @@ describe('recovery', () => {
     expect(await players[0]!.roomId()).toBe(roomId)
   })
 
-  it('notices with the next event that the end of a connection could not be saved', async () => {
+  it('tries at once a second time to save the end of a connection', async () => {
+    captureErrors()
+    const table = await openRoom(['甲', '乙'])
+    const { roomId, players, sockets } = table
+    await startMatch(table)
+    const fault = await failSave(roomId, ({ game }) => game.host!.offlineUntil !== null)
+    sockets[0]!.close()
+    // Without any other event the opponent hears of it, and the minute starts now.
+    await untilOffline(sockets[1]!, 'host')
+    expect(fault.hasFired).toBe(true)
+    expect(await alarmTime(roomId)).toBe(Date.now() + DISCONNECT_GRACE_MS)
+
+    // After that minute the place is gone, even if the alarm is late.
+    advance(DISCONNECT_GRACE_MS)
+    const late = await players[0]!.connect(roomId)
+    expect(await late.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
+    expect(late.frames).toMatchObject([{ data: { code: 'NOT_ROOM_MEMBER' } }])
+    await sockets[1]!.untilState('the host seat', state => state.self.role === 'host')
+  })
+
+  it('notices with the next event that the end of a connection could not be saved twice', async () => {
     captureErrors()
     const { roomId, sockets } = await openRoom(['甲', '乙'])
     const [host, opponent] = sockets
     expect(await host!.request('toggle_ready', { ready: true })).toBe('ok')
-    const fault = await failSave(roomId, ({ game }) => game.host!.offlineUntil !== null)
+    const alarm = await alarmTime(roomId)
+    const fault = await failSave(roomId, ({ game }) => game.host!.offlineUntil !== null, 2)
     host!.close()
     await host!.untilClosed()
+    // There is no third try, and no alarm for one.
     expect(fault.hasFired).toBe(true)
+    expect(await alarmTime(roomId)).toBe(alarm)
     expect(opponent!.state.host).toMatchObject({ isOffline: false, isReady: true })
 
     expect(await opponent!.request('toggle_ready', { ready: true })).toBe('ok')
