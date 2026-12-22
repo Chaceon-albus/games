@@ -1,6 +1,7 @@
 import {
   AUTHENTICATION_TIMEOUT_MS,
   FRAME_BUCKET_CAPACITY,
+  FRAME_BUCKET_REFILL_PER_SECOND,
   MAX_CONSECUTIVE_REJECTIONS,
   MAX_FRAME_BYTES
 } from '@shared/gomoku/limits'
@@ -177,22 +178,24 @@ describe('frames', () => {
     )
   })
 
-  it('on a superseded socket are ignored', async () => {
-    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
-    const [old, opponent] = sockets
-    // Both frames are under way at the same time, and the room may see either of them first.
-    const ticket = await players[0]!.ticket(roomId)
-    const next = await TestSocket.open(roomId)
-    next.authenticate(ticket)
-    await next.until('the snapshot', () => next.snapshots.length > 0)
-    const seen = opponent!.snapshots.length
-    try {
-      old!.post('toggle_ready', { ready: true })
-    } catch {
-      // The close has arrived already.
+  it('that are answered in between start the count of refusals again', async () => {
+    vi.setSystemTime(Date.now())
+    const { sockets } = await openRoom(['甲'])
+    const [host] = sockets
+    const requestId = newRequestId()
+    expect(await host!.request('toggle_ready', { ready: true }, requestId)).toBe('ok')
+    // Uses up what is left of the bucket, and then all refusals but one.
+    let refusals = 0
+    while (refusals < MAX_CONSECUTIVE_REJECTIONS - 1) {
+      if ((await host!.request('claim_seat')) === 'RATE_LIMITED') refusals++
+      else refusals = 0
     }
-    expect(await next.request('toggle_ready', { ready: false })).toBe('ok')
-    expect(opponent!.snapshots.slice(seen).some(state => state.host!.isReady)).toBe(false)
+    // Enough for one frame, which is a mere replay.
+    vi.setSystemTime(Date.now() + 1_000 / FRAME_BUCKET_REFILL_PER_SECOND)
+    expect(await host!.request('toggle_ready', { ready: true }, requestId)).toBe('ok')
+    expect(await host!.request('toggle_ready', { ready: true })).toBe('RATE_LIMITED')
+    expect(await host!.request('toggle_ready', { ready: true })).toBe('RATE_LIMITED')
+    expect(host!.closed).toBeNull()
   })
 })
 

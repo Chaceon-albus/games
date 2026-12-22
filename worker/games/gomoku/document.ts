@@ -10,6 +10,9 @@ export interface CompletedRequest {
   readonly requestId: string
 }
 
+/** A request together with the visit that made it */
+export type MemberRequest = CompletedRequest & { readonly membershipId: string }
+
 /** Everything a room has to remember. It is stored as one value, so every change is atomic. */
 export interface RoomDocument {
   readonly version: typeof DOCUMENT_VERSION
@@ -65,23 +68,13 @@ export function parseDocument(json: string): RoomDocument {
   return document
 }
 
-/** The document after a change of the game state, together with the request that caused it. */
-export function advance(
-  room: RoomDocument,
-  game: GameState,
-  request?: { readonly membershipId: string } & CompletedRequest
-): RoomDocument {
+/** The document after a change of the game state. */
+export function advance(room: RoomDocument, game: GameState): RoomDocument {
   const revision = room.revision + 1
   const completed: Record<string, readonly CompletedRequest[]> = {}
   for (const { membershipId } of membersOf(game)) {
     const requests = room.completed[membershipId]
     if (requests) completed[membershipId] = requests
-  }
-  if (request) {
-    const { membershipId, action, requestId } = request
-    completed[membershipId] = [...(completed[membershipId] ?? []), { action, requestId }].slice(
-      -COMPLETED_REQUESTS_KEPT
-    )
   }
   const next: RoomDocument = {
     ...room,
@@ -96,6 +89,21 @@ export function advance(
     next,
     membershipIds(room).filter(id => !remaining.has(id))
   )
+}
+
+/**
+ * Remembers a request that succeeded. That includes one with nothing to change: sent again after a
+ * lost reply, it could find something by then.
+ */
+export function complete(
+  room: RoomDocument,
+  { membershipId, action, requestId }: MemberRequest
+): RoomDocument {
+  const requests = [...(room.completed[membershipId] ?? []), { action, requestId }]
+  return {
+    ...room,
+    completed: { ...room.completed, [membershipId]: requests.slice(-COMPLETED_REQUESTS_KEPT) }
+  }
 }
 
 export function hasCompleted(

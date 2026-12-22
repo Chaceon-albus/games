@@ -32,17 +32,59 @@ export const holdNextRedemption = () => holdNextAnswer(GomokuLobby.prototype, 'r
 export const holdNextReport = () => holdNextAnswer(GomokuLobby.prototype, 'reportRoom')
 export const holdNextReconciliation = () => holdNextAnswer(GomokuRoom.prototype, 'hasMember')
 export const holdNextRelease = () => holdNextAnswer(GomokuRoom.prototype, 'releaseMember')
+export const holdNextCheckIn = () => holdNextAnswer(GomokuRoom.prototype, 'checkIn')
 
 /** The lobby applies the next report, but the room never hears of it. */
 export function loseNextReportAnswer(): void {
   const original = GomokuLobby.prototype.reportRoom
-  vi.spyOn(GomokuLobby.prototype, 'reportRoom').mockImplementationOnce(function (
+  vi.spyOn(GomokuLobby.prototype, 'reportRoom').mockImplementationOnce(async function (
     this: GomokuLobby,
     report
   ) {
-    original.call(this, report)
+    await original.call(this, report)
     throw new Error('The answer got lost')
   })
+}
+
+/** A storage write: an SQL statement with its bindings, `setAlarm` or `deleteAll`. */
+type Write = (statement: string, bindings: readonly unknown[]) => boolean
+
+/**
+ * Lets the first write from now on for which `matches` returns true fail, in whichever object that
+ * happens. Afterwards storage works again. Any object's storage will do as the sample, because they
+ * all share one prototype.
+ */
+export function failWrite(sample: DurableObjectStorage, matches: Write) {
+  const fault = { hasFired: false, statement: '' }
+  const check = (statement: string, bindings: readonly unknown[] = []) => {
+    if (fault.hasFired || !matches(statement, bindings)) return
+    fault.hasFired = true
+    fault.statement = statement.trim().replace(/\s+/g, ' ')
+    throw new Error('The write failed')
+  }
+  const sql = Object.getPrototypeOf(sample.sql) as SqlStorage
+  const storage = Object.getPrototypeOf(sample) as DurableObjectStorage
+  const { exec } = sql
+  const { setAlarm, deleteAll } = storage
+  vi.spyOn(sql, 'exec').mockImplementation(function (this: SqlStorage, query, ...bindings) {
+    if (/^\s*(INSERT|UPDATE|DELETE|CREATE)/.test(query)) check(query, bindings)
+    return exec.call(this, query, ...bindings) as ReturnType<typeof exec<never>>
+  })
+  vi.spyOn(storage, 'setAlarm').mockImplementation(async function (
+    this: DurableObjectStorage,
+    ...args
+  ) {
+    check('setAlarm')
+    return setAlarm.apply(this, args)
+  })
+  vi.spyOn(storage, 'deleteAll').mockImplementation(async function (
+    this: DurableObjectStorage,
+    ...args
+  ) {
+    check('deleteAll')
+    return deleteAll.apply(this, args)
+  })
+  return fault
 }
 
 /** No report arrives until the returned function is called. */

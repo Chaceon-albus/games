@@ -1,8 +1,10 @@
-// The free plan allows 100,000 written rows a day, and index entries and alarms count as well. These
-// tests hold the frequent actions to what they cost today.
-import { reset, runInDurableObject } from 'cloudflare:test'
-import { beforeEach, expect, it, vi } from 'vitest'
+// The free plan allows 100,000 written and 5,000,000 read rows a day. Index entries and alarms count
+// as written rows as well. These tests hold the frequent actions to what they cost today.
+import { RESERVATION_TTL_MS } from '@shared/gomoku/limits'
+import { reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  advance,
   lobbyStub,
   openRoom,
   Player,
@@ -13,10 +15,15 @@ import {
 } from './test/players'
 
 beforeEach(() => reset())
+afterEach(() => {
+  vi.useRealTimers()
+})
 
-/** Counts the rows an object writes from now on. The result returns those since its last call. */
-async function countWrites(stub: ReturnType<typeof lobbyStub> | ReturnType<typeof roomStub>) {
-  const cursors: { rowsWritten: number }[] = []
+type Stub = ReturnType<typeof lobbyStub> | ReturnType<typeof roomStub>
+
+/** Counts the rows an object touches from now on. Each function returns those since its last call. */
+async function countRows(stub: Stub) {
+  const cursors: { rowsRead: number; rowsWritten: number }[] = []
   let alarms = 0
   await runInDurableObject(stub, (_, { storage }) => {
     const { sql } = storage
@@ -35,12 +42,17 @@ async function countWrites(stub: ReturnType<typeof lobbyStub> | ReturnType<typeo
       return setAlarm(...args)
     }
   })
-  let reported = 0
-  return () => {
-    const total = alarms + cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0)
-    const added = total - reported
-    reported = total
-    return added
+  const sinceLast = (total: () => number) => {
+    let reported = 0
+    return () => {
+      const added = total() - reported
+      reported += added
+      return added
+    }
+  }
+  return {
+    read: sinceLast(() => cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0)),
+    written: sinceLast(() => alarms + cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0))
   }
 }
 
@@ -53,57 +65,82 @@ async function untilWritten(count: () => number, expected: number): Promise<void
   })
 }
 
-it('charges one row for a move, and none for what changes nothing', async () => {
+it('charges one row for every request that succeeds in a match, and none for others', async () => {
   const table = await openRoom(['甲', '乙', '丙'])
   const [host, opponent, spectator] = table.sockets
   await startMatch(table)
   const watcher = await (await Player.register('旁观者')).enterLobby()
   await watcher.until('the match', () => watcher.roomLists.at(-1)?.[0]?.status === 'playing')
-  const [lobbyWrites, roomWrites] = [
-    await countWrites(lobbyStub()),
-    await countWrites(roomStub(table.roomId))
-  ]
+  const lobby = await countRows(lobbyStub())
+  const room = await countRows(roomStub(table.roomId))
   await playMoves(table, [
     [7, 7],
     [8, 8],
     [7, 8],
     [8, 7]
   ])
-  expect(roomWrites()).toBe(4)
+  expect(room.written()).toBe(4)
 
+  // It changes nothing, but sent again later it still must not.
   expect(await host!.request('toggle_ready', { ready: true })).toBe('ok')
+  expect(room.written()).toBe(1)
+
   expect(await host!.request('send_chat', { text: '你好' })).toBe('ok')
   expect(await host!.place(7, 7)).toBe('PERMISSION_DENIED')
   expect(await opponent!.place(0, 0)).toBe('PERMISSION_DENIED')
   expect(await spectator!.act('resign')).toBe('PERMISSION_DENIED')
   await settle(table.sockets)
-  expect(roomWrites()).toBe(0)
-  expect(lobbyWrites()).toBe(0)
+  expect(room.written()).toBe(0)
+  expect(lobby.written()).toBe(0)
 })
 
 it('charges a player a handful of rows for a visit', async () => {
   await Player.register('甲')
-  const lobbyWrites = await countWrites(lobbyStub())
+  const lobby = await countRows(lobbyStub())
   const player = await Player.register('乙')
-  // The session and its index
-  expect(lobbyWrites()).toBe(2)
-  const lobby = await player.enterLobby()
+  // The session and its two indexes
+  expect(lobby.written()).toBe(3)
+  const socket = await player.enterLobby()
   // The ticket comes and goes.
-  expect(lobbyWrites()).toBe(2)
-  lobby.close()
+  expect(lobby.written()).toBe(2)
+  socket.close()
 
   const { roomId, sockets } = await openRoom(['丙'])
   await player.reserve(roomId)
-  const roomWrites = await countWrites(roomStub(roomId))
-  await vi.waitFor(() => expect(lobbyWrites()).toBe(0))
+  const room = await countRows(roomStub(roomId))
+  await vi.waitFor(() => expect(lobby.written()).toBe(0))
   const visit = await player.enterRoom(roomId)
   await settle([...sockets, visit])
   // The ticket, the longer reservation, its confirmation and the summary
-  await untilWritten(lobbyWrites, 5)
+  await untilWritten(lobby.written, 5)
   // The new member, and that the lobby knows
-  await untilWritten(roomWrites, 2)
+  await untilWritten(room.written, 2)
   expect(await visit.request('leave_room')).toBe('ok')
-  expect(roomWrites()).toBe(2)
+  expect(room.written()).toBe(2)
   // The membership and the summary
-  expect(lobbyWrites()).toBe(2)
+  expect(lobby.written()).toBe(2)
+})
+
+it('reads no more sessions in an alarm when there are more of them', async () => {
+  vi.setSystemTime(Date.now())
+  const { roomId } = await openRoom(['甲'])
+  const player = await Player.register('乙')
+  const readByAlarm = async (sessions: number) => {
+    await runInDurableObject(lobbyStub(), (_, { storage }) => {
+      const query = `INSERT INTO sessions (token_hash, player_id, nickname, last_seen_at)
+                     VALUES (?1, ?1, '', ?2)`
+      for (let index = 0; index < sessions; index++) {
+        storage.sql.exec(query, crypto.randomUUID(), Date.now())
+      }
+    })
+    // Every join is followed by an alarm.
+    await player.reserve(roomId)
+    advance(RESERVATION_TTL_MS)
+    const { read } = await countRows(lobbyStub())
+    expect(await runDurableObjectAlarm(lobbyStub())).toBe(true)
+    return read()
+  }
+  const few = await readByAlarm(10)
+  expect(few).toBeLessThan(40)
+  expect(await readByAlarm(2_000)).toBe(few)
 })

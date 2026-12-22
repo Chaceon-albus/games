@@ -7,11 +7,17 @@ import {
 } from '@shared/gomoku/limits'
 import type { RequestAction } from '@shared/gomoku/protocol'
 
+interface Request {
+  readonly action: RequestAction
+  readonly requestId: string
+}
+
 interface Usage {
   tokens: number
   refilledAt: number
-  /** The last accepted request per kind of spaced action. */
-  lastActions: Partial<Record<SpacedAction, { requestId: string; at: number }>>
+  /** The request that started the last interval, per kind of spaced action. */
+  lastActions: Partial<Record<SpacedAction, Request & { readonly at: number }>>
+  /** Rate rejections in a row */
   rejections: number
 }
 
@@ -48,10 +54,7 @@ export class RateLimiter {
     const refill = ((now - usage.refilledAt) / 1_000) * FRAME_BUCKET_REFILL_PER_SECOND
     usage.tokens = Math.min(FRAME_BUCKET_CAPACITY, usage.tokens + refill)
     usage.refilledAt = now
-    if (usage.tokens < 1) {
-      usage.rejections++
-      return false
-    }
+    if (usage.tokens < 1) return false
     usage.tokens--
     return true
   }
@@ -62,28 +65,38 @@ export class RateLimiter {
    */
   checkAction(
     playerId: string,
-    { action, requestId }: { action: RequestAction; requestId: string },
+    { action, requestId }: Request,
     now: number
   ): 'allowed' | 'repeated' | 'refused' {
-    const usage = this.usageOf(playerId, now)
     const kind = SPACED_ACTIONS[action]
-    if (kind) {
-      const last = usage.lastActions[kind]
-      if (last && now - last.at < INTERVALS[kind]) {
-        if (last.requestId === requestId) return 'repeated'
-        usage.rejections++
-        return 'refused'
-      }
-      usage.lastActions[kind] = { requestId, at: now }
+    if (!kind) return 'allowed'
+    const { lastActions } = this.usageOf(playerId, now)
+    const last = lastActions[kind]
+    if (last && now - last.at < INTERVALS[kind]) {
+      return last.action === action && last.requestId === requestId ? 'repeated' : 'refused'
     }
-    usage.rejections = 0
+    lastActions[kind] = { action, requestId, at: now }
     return 'allowed'
   }
 
-  /** True once per run of consecutive rejections that is long enough to drop the connection. */
-  detectFlood(playerId: string): boolean {
+  /**
+   * Forgets the action that was allowed last, because it did not take place. It starts no interval,
+   * and sending it again is not a resend.
+   */
+  withdrawAction(playerId: string, action: RequestAction): void {
+    const kind = SPACED_ACTIONS[action]
+    if (kind) delete this.players.get(playerId)?.lastActions[kind]
+  }
+
+  /**
+   * Counts rate rejections until any other outcome interrupts them. True once per run that is long
+   * enough to drop the connection.
+   */
+  detectFlood(playerId: string, isRateRejection: boolean): boolean {
     const usage = this.players.get(playerId)
-    if (!usage || usage.rejections < MAX_CONSECUTIVE_REJECTIONS) return false
+    if (!usage) return false
+    usage.rejections = isRateRejection ? usage.rejections + 1 : 0
+    if (usage.rejections < MAX_CONSECUTIVE_REJECTIONS) return false
     usage.rejections = 0
     return true
   }

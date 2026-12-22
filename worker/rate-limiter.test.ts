@@ -43,28 +43,31 @@ it('spaces all ways into a room together, and no other action', () => {
   expect(limiter.checkAction('a', frame('join_room', 'second'), later)).toBe('allowed')
 })
 
-it('recognises the request that started the interval', () => {
+it('recognises the request that started the interval, by its action and its id', () => {
   const limiter = new RateLimiter()
   limiter.checkAction('a', frame('join_room', 'first'), NOW)
   expect(limiter.checkAction('a', frame('join_room', 'first'), NOW + 1)).toBe('repeated')
+  expect(limiter.checkAction('a', frame('create_room', 'first'), NOW + 1)).toBe('refused')
+})
+
+it('starts no interval with an action that did not take place', () => {
+  const limiter = new RateLimiter()
+  limiter.checkAction('a', frame('send_chat', 'muted'), NOW)
+  limiter.withdrawAction('a', 'send_chat')
+  expect(limiter.checkAction('a', frame('send_chat', 'muted'), NOW + 1)).toBe('allowed')
+  expect(limiter.checkAction('a', frame('send_chat', 'next'), NOW + 2)).toBe('refused')
 })
 
 it('reports a flood after a run of rejections that nothing interrupts', () => {
   const limiter = new RateLimiter()
-  const refuse = (count: number) => {
-    for (let index = 0; index < count; index++) {
-      limiter.checkAction('a', frame('send_chat', `refused-${index}`), NOW)
-    }
-  }
-  limiter.checkAction('a', frame('send_chat', 'first'), NOW)
-  refuse(MAX_CONSECUTIVE_REJECTIONS - 1)
-  expect(limiter.detectFlood('a')).toBe(false)
-  limiter.checkAction('a', frame('toggle_ready', 'accepted'), NOW)
-  refuse(MAX_CONSECUTIVE_REJECTIONS - 1)
-  expect(limiter.detectFlood('a')).toBe(false)
-  refuse(1)
-  expect(limiter.detectFlood('a')).toBe(true)
-  expect(limiter.detectFlood('a')).toBe(false)
+  limiter.allowFrame('a', NOW)
+  const reject = (count: number) =>
+    Array.from({ length: count }, () => limiter.detectFlood('a', true)).filter(Boolean).length
+  expect(reject(MAX_CONSECUTIVE_REJECTIONS - 1)).toBe(0)
+  expect(limiter.detectFlood('a', false)).toBe(false)
+  expect(reject(MAX_CONSECUTIVE_REJECTIONS - 1)).toBe(0)
+  expect(reject(1)).toBe(1)
+  expect(reject(1)).toBe(0)
 })
 
 it('keeps the limits of a player who has just been active when others arrive', () => {

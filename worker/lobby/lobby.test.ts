@@ -23,8 +23,11 @@ import {
   blockReports,
   blockRooms,
   captureErrors,
+  failWrite,
+  holdNextCheckIn,
   holdNextReconciliation,
   holdNextRelease,
+  holdNextReport,
   watchReports
 } from '../test/faults'
 import {
@@ -34,6 +37,7 @@ import {
   openRoom,
   Player,
   playMoves,
+  post,
   roomStub,
   settle,
   startMatch,
@@ -55,7 +59,10 @@ async function runLobbyAlarm(): Promise<void> {
   expect(await runDurableObjectAlarm(lobbyStub())).toBe(true)
 }
 
-const query = <T extends Record<string, SqlStorageValue>>(sql: string, ...bindings: string[]) =>
+const query = <T extends Record<string, SqlStorageValue>>(
+  sql: string,
+  ...bindings: SqlStorageValue[]
+) =>
   runInDurableObject(lobbyStub(), (_, { storage }) =>
     storage.sql.exec<T>(sql, ...bindings).toArray()
   )
@@ -131,13 +138,60 @@ describe('belonging to a room', () => {
   })
 
   it('cannot be had twice by asking for two rooms at once', async () => {
+    captureErrors()
     const [first, second] = [await openRoom(['甲']), await openRoom(['乙'])]
-    const player = await Player.register('丙')
+    const third = await openRoom(['丙', '丁'])
+    const player = third.players[1]!
     const lobby = await player.enterLobby()
-    const ids = [first, second].map(({ roomId }) => lobby.post('join_room', { roomId }))
-    await lobby.until('both replies', () => ids.every(id => lobby.outcomes(id).length === 1))
-    expect(ids.map(id => lobby.outcomes(id)[0]!.type)).toEqual(['action_ack', 'error_message'])
-    expect(await player.roomId()).toBe(first.roomId)
+    const unblock = blockRooms()
+    expect(await lobby.request('leave_room')).toBe('ROOM_UNAVAILABLE')
+    unblock()
+
+    // The first request waits for the previous room, and the second one gets ahead of it.
+    const release = holdNextRelease()
+    advance(ROOM_ACTION_INTERVAL_MS)
+    const waiting = lobby.request('join_room', { roomId: first.roomId })
+    await release.untilHeld()
+    await vi.waitFor(async () => expect(await visitOf(player)).toBeNull())
+    advance(ROOM_ACTION_INTERVAL_MS)
+    expect(await lobby.request('join_room', { roomId: second.roomId })).toBe('ok')
+    const visit = await visitOf(player)
+    release.release()
+    expect(await waiting).toBe('ALREADY_IN_ROOM')
+    expect(await visitOf(player)).toEqual(visit)
+    expect(await player.roomId()).toBe(second.roomId)
+  })
+
+  it('is spaced by the action as well as by the request', async () => {
+    const lobby = await (await Player.register('甲')).enterLobby()
+    const requestId = newRequestId()
+    const join = { roomId: '111111' }
+    expect(await lobby.request('join_room', join, requestId)).toBe('ROOM_NOT_FOUND')
+    expect(await lobby.request('join_room', join, requestId)).toBe('ROOM_NOT_FOUND')
+    expect(await lobby.request('create_room', newRoom, requestId)).toBe('RATE_LIMITED')
+    expect(await countRooms()).toBe(0)
+  })
+
+  it('is not granted to a socket that was replaced while it had to wait', async () => {
+    captureErrors()
+    const { players } = await openRoom(['甲', '乙'])
+    const player = players[1]!
+    const old = await player.enterLobby()
+    const unblock = blockRooms()
+    expect(await old.request('leave_room')).toBe('ROOM_UNAVAILABLE')
+    unblock()
+    advance(ROOM_ACTION_INTERVAL_MS)
+    const release = holdNextRelease()
+    old.post('create_room', newRoom)
+    await release.untilHeld()
+
+    const lobby = await player.enterLobby()
+    expect(await old.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
+    release.release()
+    await vi.waitFor(async () => expect(await visitOf(player)).toBeNull())
+    advance(ROOM_ACTION_INTERVAL_MS)
+    expect(await lobby.request('create_room', newRoom)).toBe('ok')
+    expect(await countRooms()).toBe(2)
   })
 
   it('takes a room that exists and that its creator has reached', async () => {
@@ -303,6 +357,26 @@ describe('leaving through the lobby', () => {
     await sockets[0]!.untilState('an open seat', state => state.opponent === null)
   })
 
+  it('does not end a later visit when the request comes again', async () => {
+    const { roomId, players } = await openRoom(['甲', '乙'])
+    const player = players[1]!
+    const lobby = await player.enterLobby()
+    const release = holdNextRelease()
+    const requestId = lobby.post('leave_room')
+    await release.untilHeld()
+    // The room reports the departure before its answer to the lobby arrives.
+    await vi.waitFor(async () => expect(await visitOf(player)).toBeNull())
+
+    advance(ROOM_ACTION_INTERVAL_MS)
+    expect(await lobby.request('join_room', { roomId })).toBe('ok')
+    const socket = await player.enterRoom(roomId)
+    expect(await lobby.request('leave_room', undefined, requestId)).toBe('ok')
+    release.release()
+    await lobby.until('the first reply as well', () => lobby.outcomes(requestId).length === 2)
+    expect(await player.roomId()).toBe(roomId)
+    expect(await socket.request('toggle_ready', { ready: true })).toBe('ok')
+  })
+
   it('holds the player back until the room can be told', async () => {
     captureErrors()
     const { roomId, players, sockets } = await openRoom(['甲', '乙'])
@@ -340,8 +414,8 @@ describe('signing out', () => {
   it('ends the session, its sockets and its place in a match', async () => {
     const table = await openRoom(['甲', '乙'])
     const [host, opponent] = table.players
-    const ticket = await host!.ticket()
     const lobby = await host!.enterLobby()
+    const ticket = await host!.ticket()
     await startMatch(table)
     expect((await host!.logout()).status).toBe(204)
     expect(await lobby.untilClosed()).toEqual(CLOSE.SESSION_REVOKED)
@@ -409,6 +483,38 @@ describe('signing out', () => {
     expect(await next.verify()).toMatchObject({ valid: true, nickname: '新名字', roomId: null })
     expect(await players[0]!.roomId()).toBe(roomId)
   })
+
+  it('succeeds even if the end of the visit cannot be written down yet', async () => {
+    captureErrors()
+    const { players, sockets } = await openRoom(['甲', '乙'])
+    const player = players[1]!
+    const unblock = blockReports()
+    const fault = await runInDurableObject(lobbyStub(), (_, { storage }) => {
+      return failWrite(storage, statement => statement.includes('DELETE FROM memberships'))
+    })
+    expect((await player.logout()).status).toBe(204)
+    expect(fault.hasFired).toBe(true)
+    expect(await sockets[1]!.untilClosed()).toEqual(CLOSE.SESSION_REVOKED)
+    expect(await visitOf(player)).toMatchObject({ state: 'releasing' })
+    advance(PEER_RETRY_DELAY_MS)
+    await runLobbyAlarm()
+    expect(await visitOf(player)).toBeNull()
+    unblock()
+  })
+
+  it('and signing in again fail or succeed together', async () => {
+    captureErrors()
+    const { players, sockets } = await openRoom(['甲', '乙'])
+    const player = players[1]!
+    const fault = await runInDurableObject(lobbyStub(), (_, { storage }) => {
+      return failWrite(storage, statement => statement.includes('DELETE FROM tickets'))
+    })
+    const response = await post('register', { body: { nickname: '新' }, cookie: player.cookie })
+    expect([fault.hasFired, response.status]).toEqual([true, 503])
+    expect(await query('SELECT * FROM sessions')).toHaveLength(2)
+    expect(await player.verify()).toMatchObject({ valid: true })
+    expect(await sockets[1]!.request('toggle_ready', { ready: true })).toBe('ok')
+  })
 })
 
 describe('sessions', () => {
@@ -425,6 +531,57 @@ describe('sessions', () => {
     expect(await query('SELECT * FROM sessions')).toEqual([])
   })
 
+  describe('that have expired but have not been swept yet', () => {
+    async function expiredPlayer() {
+      const player = await Player.register('甲')
+      const lobby = await player.enterLobby()
+      const ticket = await player.ticket()
+      await query(
+        'UPDATE sessions SET last_seen_at = last_seen_at - ? WHERE player_id = ?',
+        SESSION_TTL_MS,
+        player.playerId
+      )
+      return { player, lobby, ticket }
+    }
+
+    it.each([
+      ['list_rooms', undefined],
+      ['create_room', newRoom],
+      ['join_room', { roomId: '111111' }]
+    ] as const)('grant no %s to an open socket', async (action, data) => {
+      const { player, lobby } = await expiredPlayer()
+      expect(await lobby.request(action, data)).toBe('INVALID_SESSION')
+      expect(await lobby.untilClosed()).toEqual(CLOSE.SESSION_REVOKED)
+      expect(await player.verify()).toEqual({ valid: false })
+      expect(await countRooms()).toBe(0)
+    })
+
+    it('grant no connection', async () => {
+      const { ticket, lobby } = await expiredPlayer()
+      const socket = await TestSocket.open()
+      socket.authenticate(ticket)
+      expect(await socket.untilClosed()).toEqual(CLOSE.UNAUTHORIZED)
+      expect(lobby.closed).toBeNull()
+    })
+
+    it('can still be signed out', async () => {
+      const { player, lobby } = await expiredPlayer()
+      expect((await player.logout()).status).toBe(204)
+      expect(await lobby.untilClosed()).toEqual(CLOSE.SESSION_REVOKED)
+      expect(await query('SELECT * FROM sessions')).toEqual([])
+    })
+  })
+
+  it('are kept alive by requests in the lobby', async () => {
+    const player = await Player.register('甲')
+    const lobby = await player.enterLobby()
+    for (let day = 0; day < 10; day++) {
+      advance(SESSION_TTL_MS / 7)
+      expect(await lobby.request('list_rooms')).toBe('ok')
+    }
+    expect(await player.verify()).toMatchObject({ valid: true })
+  })
+
   it('last as long as the player is in a room, and a week longer', async () => {
     const { players, sockets } = await openRoom(['甲'])
     await vi.waitFor(async () => {
@@ -435,6 +592,14 @@ describe('sessions', () => {
     expect(await sockets[0]!.request('leave_room')).toBe('ok')
     advance(SESSION_TTL_MS - 1)
     expect(await players[0]!.verify()).toMatchObject({ valid: true, roomId: null })
+  })
+
+  it('still grant everything to a player who has been in a room for weeks', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲'])
+    advance(2 * SESSION_TTL_MS)
+    const again = await players[0]!.enterRoom(roomId)
+    expect(await sockets[0]!.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
+    expect(again.authenticated).toMatchObject({ room: { role: 'host', resumed: true } })
   })
 })
 
@@ -468,10 +633,41 @@ describe('tickets', () => {
 
   it('work for half a minute', async () => {
     const { roomId, players } = await openRoom(['甲'])
-    const [toLobby, toRoom] = [await players[0]!.ticket(), await players[0]!.ticket(roomId)]
-    advance(TICKET_TTL_MS)
-    expect((await present(toLobby)).frames).toMatchObject(refusal)
-    expect((await present(toRoom, roomId)).frames).toMatchObject(refusal)
+    for (const target of [undefined, roomId]) {
+      const ticket = await players[0]!.ticket(target)
+      advance(TICKET_TTL_MS)
+      expect((await present(ticket, target)).frames).toMatchObject(refusal)
+    }
+  })
+
+  it.each([
+    ['lobby', 'lobby'],
+    ['room', 'room'],
+    ['lobby', 'room'],
+    ['room', 'lobby']
+  ])('to the %s are void once the player has one to the %s', async (older, newer) => {
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    const player = players[1]!
+    const [oldTarget, target] = [older, newer].map(name => (name === 'room' ? roomId : undefined))
+    // The client gives up on the first connection, whose frame gets through after all.
+    const delayed = await player.ticket(oldTarget)
+    const socket = await (target ? player.enterRoom(target) : player.enterLobby())
+    expect((await present(delayed, oldTarget)).frames).toMatchObject(refusal)
+    expect(await socket.request(target ? 'claim_seat' : 'list_rooms')).toBe(
+      target ? 'PERMISSION_DENIED' : 'ok'
+    )
+    expect(socket.closed).toBeNull()
+    await settle([sockets[0]!])
+    expect(sockets[0]!.state.opponent).toMatchObject({ id: player.playerId, isOffline: false })
+  })
+
+  it('leave those of other players alone', async () => {
+    const [first, second] = [await Player.register('甲'), await Player.register('乙')]
+    const ticket = await first.ticket()
+    await second.enterLobby()
+    const socket = await TestSocket.open()
+    socket.authenticate(ticket)
+    await socket.until('the room list', () => socket.roomLists.length > 0)
   })
 
   it('work at their destination only', async () => {
@@ -494,8 +690,8 @@ describe('tickets', () => {
   it('end with the visit they were issued for', async () => {
     const { roomId, players } = await openRoom(['甲', '乙'])
     const [, player] = players
-    const ticket = await player!.ticket(roomId)
     const lobby = await player!.enterLobby()
+    const ticket = await player!.ticket(roomId)
     expect(await lobby.request('leave_room')).toBe('ok')
     advance(ROOM_ACTION_INTERVAL_MS)
     expect(await lobby.request('join_room', { roomId })).toBe('ok')
@@ -675,6 +871,28 @@ describe('a room that has gone silent', () => {
     expect(await players[0]!.roomId()).toBeNull()
   })
 
+  it('is left alone while its creator may be about to arrive', async () => {
+    const player = await Player.register('甲')
+    const roomId = await player.createRoom()
+    // The alarm got lost, and the creator is back only when the room has been silent for hours.
+    advance(ROOM_CHECK_IN_INTERVAL_MS)
+    const lobby = await player.enterLobby()
+    expect(await lobby.request('join_room', { roomId })).toBe('ok')
+    const checkIn = holdNextCheckIn()
+    const alarm = runDurableObjectAlarm(lobbyStub())
+    await checkIn.untilHeld()
+    const report = holdNextReport()
+    const socket = await player.enterRoom(roomId)
+    checkIn.release()
+    expect(await alarm).toBe(true)
+    expect(await player.roomId()).toBe(roomId)
+    report.release()
+    expect(await socket.request('toggle_ready', { ready: true })).toBe('ok')
+    await vi.waitFor(async () => {
+      expect(await visitOf(player)).toMatchObject({ state: 'confirmed' })
+    })
+  })
+
   it('is left alone as long as it reports', async () => {
     const reports = watchReports()
     const table = await openRoom(['甲', '乙'])
@@ -704,6 +922,38 @@ describe('recovery', () => {
     advance(RESERVATION_TTL_MS)
     await runLobbyAlarm()
     expect(await player.roomId()).toBeNull()
+  })
+
+  it('sets an alarm again that could not be set, also if it hibernated since', async () => {
+    captureErrors()
+    const player = await Player.register('甲')
+    const fault = await runInDurableObject(lobbyStub(), (_, { storage }) => {
+      return failWrite(storage, statement => statement === 'setAlarm')
+    })
+    await player.createRoom()
+    expect(fault.hasFired).toBe(true)
+    await evictDurableObject(lobbyStub())
+    expect(await player.roomId()).not.toBeNull()
+    const alarm = runInDurableObject(lobbyStub(), (_, { storage }) => storage.getAlarm())
+    expect(await alarm).toBe(Date.now() + RESERVATION_TTL_MS)
+  })
+
+  it('does not take an alarm for set that was rolled back with its transaction', async () => {
+    captureErrors()
+    const { players } = await openRoom(['甲', '乙'])
+    const lobby = await players[1]!.enterLobby()
+    const fault = await runInDurableObject(lobbyStub(), (_, { storage }) => {
+      return failWrite(storage, statement => statement.includes('INTO completed_requests'))
+    })
+    const requestId = newRequestId()
+    expect(await lobby.request('leave_room', undefined, requestId)).toBe('INTERNAL_ERROR')
+    expect(fault.hasFired).toBe(true)
+    expect(await visitOf(players[1]!)).toMatchObject({ state: 'confirmed' })
+    const unblock = blockRooms()
+    expect(await lobby.request('leave_room', undefined, requestId)).toBe('ROOM_UNAVAILABLE')
+    unblock()
+    const alarm = runInDurableObject(lobbyStub(), (_, { storage }) => storage.getAlarm())
+    expect(await alarm).toBe(Date.now() + PEER_RETRY_DELAY_MS)
   })
 
   it('keeps sessions, rooms and lobby sockets through hibernation', async () => {

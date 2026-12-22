@@ -26,6 +26,7 @@ import { send, SocketObject, type Close, type Connection, type Reply } from '../
 import {
   acknowledge,
   advance,
+  complete,
   createDocument,
   createReport,
   hasCompleted,
@@ -33,6 +34,7 @@ import {
   isReportPending,
   parseDocument,
   requestReport,
+  type MemberRequest,
   type RoomDocument
 } from './document'
 import { describeEvent } from './messages'
@@ -54,6 +56,7 @@ import {
   setReady,
   type Change,
   type GameEvent,
+  type GameState,
   type Member,
   type Transition
 } from './rules'
@@ -61,8 +64,12 @@ import { createSnapshots } from './snapshot'
 
 const IDLE_TIMEOUT: Close = { code: 1001, reason: 'idle_timeout' }
 
-/** A socket is current while its generation is the one of its member. */
+/**
+ * A socket is current while its generation is the one of its member. The instance belongs to it,
+ * because a newer room with the same code counts its generations from one again.
+ */
 interface RoomConnection extends Connection {
+  readonly instanceId: number
   readonly generation: number
 }
 
@@ -81,18 +88,23 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
   protected override readonly requestSchema = roomClientFrameSchema
   protected override readonly configAction = 'configure_room'
 
-  private readonly clock = new AlarmClock(this.ctx)
+  private readonly clock = new AlarmClock(
+    this.ctx,
+    () => this.nextDeadline(),
+    error => this.fail('Setting or handling the alarm', error)
+  )
   private room: RoomDocument | null = this.load()
   /** The newest room that has ended while this object was in memory. */
   private lastClosedInstanceId = 0
   /**
-   * One set for every ticket that is being redeemed. It collects the visits that the lobby ended in
-   * the meantime, because that news can overtake the lobby's answer about the ticket. Memory is
-   * enough: the pending admission would not survive this object either.
+   * One set for every ticket that is being redeemed. It collects the visits that have ended by the
+   * time the lobby's answer about the ticket arrives, whoever ended them, because the answer may
+   * still speak of them as current. Memory is enough: the pending admission would not survive this
+   * object either.
    */
   private readonly endedDuringRedemption = new Set<Set<string>>()
   private reporting: Promise<void> | null = null
-  /** Set while the lobby is out of reach. */
+  /** When to try again after the lobby could not be reached. Of interest while a report is due. */
   private reportRetryAt: number | null = null
 
   // Admission
@@ -102,17 +114,18 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     connectionId: string,
     ticket: string
   ): Promise<void> {
-    const ended = new Set<string>()
+    // Starts with the visits whose end the lobby may not have heard of yet.
+    const ended = new Set(this.room?.report.released)
     this.endedDuringRedemption.add(ended)
     let redemption: Redemption | RedemptionRefusal
     try {
       redemption = await getLobby(this.env).redeemRoomTicket(ticket, this.roomId)
+      // Anything may have happened since: the socket closed, the room closed, or the same player got
+      // in on another socket. A deadline that has passed ends its visit only now.
+      this.prepare()
     } finally {
       this.endedDuringRedemption.delete(ended)
     }
-    // Anything may have happened since: the socket closed, the room closed, a deadline passed, or
-    // the same player got in on another socket.
-    this.prepare()
     if (!this.isAuthenticating(ws)) return
     if (!redemption.ok) {
       const isTicketBad = redemption.code === 'INVALID_TICKET'
@@ -120,7 +133,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
       return this.reject(ws, close, redemption)
     }
     const refusal = ended.has(redemption.membershipId)
-      ? refuse('ROOM_UNAVAILABLE', 'This visit has ended')
+      ? refuse('NOT_ROOM_MEMBER', 'This visit has ended')
       : this.admit(ws, connectionId, redemption)
     if (refusal) {
       // The client will ask the lobby where it belongs, so the lobby should know first.
@@ -145,10 +158,8 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
 
     const { playerId, nickname } = player
     const isMember = stored !== null && this.findVisitor(membershipId) !== null
-    // The lobby has yet to hear that this visit is over, or even that it had begun.
-    const isReleased = stored !== null && stored.report.released.includes(membershipId)
-    if (stored && !isMember && (isReleased || state === 'confirmed')) {
-      if (!isReleased) this.save(requestReport(stored, [membershipId]))
+    if (stored && !isMember && state === 'confirmed') {
+      this.save(requestReport(stored, [membershipId]))
       return refuse('NOT_ROOM_MEMBER', 'This visit has ended')
     }
 
@@ -160,15 +171,11 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
       return change
     }
 
-    if (!stored) this.createTable()
     this.save({ ...advance(room, change.state), nextGeneration: generation + 1 })
-    this.establish(ws, connectionId, { playerId, generation })
-    for (const socket of this.openSockets()) {
-      const { connection } = socket
-      if (connection.playerId === playerId && connection.generation !== generation) {
-        this.disconnect(socket.ws, CLOSE.SESSION_REPLACED)
-      }
-    }
+    // A player acts through one socket at a time, whichever visit an older one belongs to.
+    const superseded = this.openSockets().filter(socket => socket.connection.playerId === playerId)
+    this.establish(ws, connectionId, { playerId, instanceId, generation })
+    for (const socket of superseded) this.disconnect(socket.ws, CLOSE.SESSION_REPLACED)
     const { role } = findMember(change.state, playerId)!
     send(ws, {
       type: 'authenticated',
@@ -187,9 +194,10 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
 
   // Requests
 
-  protected override isCurrent({ playerId, generation }: RoomConnection): boolean {
-    const member = this.room && findMember(this.room.game, playerId)?.member
-    return !!member && member.generation === generation && member.offlineUntil === null
+  protected override isCurrent({ playerId, instanceId, generation }: RoomConnection): boolean {
+    if (this.room?.instanceId !== instanceId) return false
+    const member = findMember(this.room.game, playerId)?.member
+    return member?.generation === generation && member.offlineUntil === null
   }
 
   protected override handleRequest(
@@ -211,19 +219,20 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
         return refuse('PERMISSION_DENIED', 'Only the players of a match can do this')
       }
       if (isStale(room, frame)) {
+        const snapshot = createSnapshots(room)(playerId)
         return {
           ...refuse('STALE_STATE', 'The match has moved on'),
-          followUp: () => send(ws, createSnapshots(this.room!)(playerId))
+          followUp: () => send(ws, snapshot)
         }
       }
     }
 
     const change = this.transition(playerId, frame, now)
     if (!change.ok) return change
-    if (change.state !== room.game) {
-      const { action, requestId } = frame
-      this.commit(change, { membershipId, action, requestId })
-    }
+    const { action, requestId } = frame
+    const request = { membershipId, action, requestId }
+    if (change.state === room.game) this.save(complete(room, request))
+    else this.commit(change, { request })
     return { ok: true }
   }
 
@@ -263,7 +272,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
 
   /**
    * Chat is never stored. A client that lost the reply sends the message again with the same id, by
-   * which receivers recognise it. Right after the first time only the sender can have missed it.
+   * which receivers recognise it. Right after the first delivery only the sender can have missed it.
    */
   private chat(
     ws: WebSocket,
@@ -273,7 +282,11 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
   ): Reply {
     const { game } = this.room!
     const refusal = checkChat(game, playerId)
-    if (refusal) return refusal
+    if (refusal) {
+      // Sent again once chat is allowed, the message has to reach everyone.
+      if (!isRepeated) this.limiter.withdrawAction(playerId, 'send_chat')
+      return refusal
+    }
     const frame = chatFrame({
       id: `${playerId}:${requestId}`,
       senderId: playerId,
@@ -289,19 +302,19 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
   // Calls from the lobby. None of them waits for the lobby in turn.
 
   /** Ends a visit on behalf of the lobby. Having nothing to end is a success as well. */
-  releaseMember({ instanceId, membershipId, isSignedOut }: MemberRelease): void {
-    this.answer(() => {
-      for (const ended of this.endedDuringRedemption) ended.add(membershipId)
+  releaseMember({ instanceId, membershipId, isSignedOut }: MemberRelease): Promise<void> {
+    return this.perform('Releasing a member', () => {
+      this.rememberEnded([membershipId])
       const member = this.isRoom(instanceId) && this.findVisitor(membershipId)
       if (member) this.expel([member], isSignedOut ? CLOSE.SESSION_REVOKED : CLOSE.LEFT_ROOM)
     })
   }
 
   /** Tells whether the visit of an expired reservation has begun. A no is final. */
-  hasMember({ instanceId, membershipId }: Visit): boolean {
-    return this.answer(() => {
+  hasMember({ instanceId, membershipId }: Visit): Promise<boolean> {
+    return this.perform('Looking for a member', () => {
       if (this.isRoom(instanceId) && this.findVisitor(membershipId)) return true
-      for (const ended of this.endedDuringRedemption) ended.add(membershipId)
+      this.rememberEnded([membershipId])
       return false
     })
   }
@@ -310,21 +323,15 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
    * Tells whether this room still exists. Being asked is an event like any other, so it also
    * restores a lost alarm and resends a report that is due.
    */
-  checkIn({ instanceId }: Pick<Visit, 'instanceId'>): boolean {
-    return this.answer(() => {
-      if (this.room) this.reportSoon()
+  checkIn({ instanceId }: Pick<Visit, 'instanceId'>): Promise<boolean> {
+    return this.perform('Checking in', () => {
+      this.reportSoon()
       return this.isRoom(instanceId)
     })
   }
 
-  private answer<T>(handle: () => T): T {
-    try {
-      this.prepare()
-      return handle()
-    } catch (error) {
-      this.fail('Call from the lobby', error)
-      throw error
-    }
+  private rememberEnded(membershipIds: readonly string[]): void {
+    for (const ended of this.endedDuringRedemption) for (const id of membershipIds) ended.add(id)
   }
 
   private isRoom(instanceId: number): boolean {
@@ -339,13 +346,14 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
   // Presence and deadlines
 
   /**
-   * Hibernation keeps the sockets and a restart drops them all without a close event, so the first
-   * event looks for members whose socket is missing. The alarm can have got lost as well.
+   * Hibernation keeps the sockets and a restart drops them all without a close event, so this looks
+   * for members whose socket is missing. The end of a connection can also have failed to be saved,
+   * and the alarm can have got lost.
    */
-  protected override handleStart(): void {
+  protected override checkState(): void {
     if (!this.room) return
     this.dropLostConnections(Infinity)
-    this.scheduleAlarm()
+    this.clock.check()
     this.reportSoon()
   }
 
@@ -357,37 +365,33 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     const expired = membersOf(this.room.game).filter(
       ({ offlineUntil }) => offlineUntil !== null && offlineUntil <= now
     )
-    if (expired.length > 0) this.remove(expired, 'timed_out')
+    if (expired.length === 0) return
+    const playerIds = expired.map(({ playerId }) => playerId)
+    this.commit(removeMembers(this.room.game, playerIds, 'timed_out'))
   }
 
   protected override handleDisconnect(connection: RoomConnection): void {
     if (this.isCurrent(connection)) this.startGracePeriod([connection.playerId])
   }
 
-  override async alarm(): Promise<void> {
-    this.clock.clear()
-    try {
+  override alarm(): Promise<void> {
+    return this.clock.handle(async () => {
       this.prepare()
       if (this.room) this.dropLostConnections(SOCKET_SILENCE_TIMEOUT_MS)
       await this.flushReport()
-      if (this.room) this.scheduleAlarm()
-    } catch (error) {
-      this.fail('Alarm', error)
-      this.clock.schedule(Date.now() + PEER_RETRY_DELAY_MS)
-    }
+    })
   }
 
-  private scheduleAlarm(): void {
-    const { game } = this.room!
+  private nextDeadline(): number | null {
+    if (!this.room) return null
+    const { game } = this.room
     const deadlines = membersOf(game).map(member => member.offlineUntil ?? Infinity)
-    this.clock.schedule(
-      Math.min(this.nextAuditAt(Date.now()), this.reportRetryAt ?? Infinity, ...deadlines)
-    )
+    const retryAt = isReportPending(this.room) ? this.reportRetryAt : null
+    return Math.min(this.nextAuditAt(game, Date.now()), retryAt ?? Infinity, ...deadlines)
   }
 
   /** During a match, the time at which the quieter player may have been silent for too long. */
-  private nextAuditAt(now: number): number {
-    const { game } = this.room!
+  private nextAuditAt(game: GameState, now: number): number {
     const latest = now + WAITING_AUDIT_INTERVAL_MS
     if (!isPlaying(game)) return latest
     const lastSigns = this.currentSockets()
@@ -417,19 +421,17 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     this.commit(disconnectMembers(this.room!.game, playerIds, offlineUntil))
   }
 
-  /** Removes members on behalf of the lobby and closes their sockets. */
-  private expel(members: Member[], close: Close): void {
-    const playerIds = new Set(members.map(member => member.playerId))
-    const sockets = this.openSockets().filter(({ connection }) =>
-      playerIds.has(connection.playerId)
-    )
-    this.remove(members, 'left')
-    for (const { ws } of sockets) this.disconnect(ws, close)
-  }
-
-  private remove(members: Member[], reason: Parameters<typeof removeMembers>[2]): void {
+  /**
+   * Removes members on behalf of the lobby and closes their sockets. `room` is the stored document
+   * or a successor of it, which is then saved together with the removal.
+   */
+  private expel(members: Member[], close: Close, room = this.room!): void {
     const playerIds = members.map(member => member.playerId)
-    this.commit(removeMembers(this.room!.game, playerIds, reason))
+    const sockets = this.currentSockets().filter(({ connection }) =>
+      playerIds.includes(connection.playerId)
+    )
+    this.commit(removeMembers(room.game, playerIds, 'left'), { room })
+    for (const { ws } of sockets) this.disconnect(ws, close)
   }
 
   // Reports to the lobby
@@ -463,14 +465,16 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
           await this.ctx.storage.deleteAll()
           continue
         }
-        this.save(acknowledge(this.room, report))
+        // One write for both. Acknowledged without the evictions, the report would never be repeated.
+        const room = acknowledge(this.room, report)
         const members = evicted.map(id => this.findVisitor(id)).filter(member => member !== null)
-        if (members.length > 0) this.expel(members, CLOSE.ROOM_UNAVAILABLE)
+        if (members.length > 0) this.expel(members, CLOSE.ROOM_UNAVAILABLE, room)
+        else this.save(room)
       }
     } catch (error) {
-      this.fail('Report to the lobby', error)
       this.reportRetryAt = Date.now() + PEER_RETRY_DELAY_MS
-      this.clock.schedule(this.reportRetryAt)
+      this.fail('Report to the lobby', error)
+      this.clock.check()
     } finally {
       this.reporting = null
     }
@@ -490,27 +494,40 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     return row ? parseDocument(row.document) : null
   }
 
-  /** Belongs to opening a room and not to the constructor, because closing a room drops the table. */
-  private createTable(): void {
-    this.ctx.storage.sql.exec(
-      'CREATE TABLE IF NOT EXISTS room (id INTEGER PRIMARY KEY, document TEXT NOT NULL)'
-    )
-  }
-
-  /** Writes first and assigns afterwards, so that memory is never ahead of storage. */
+  /**
+   * The only way to change the room. Writes first and assigns afterwards, so that memory is never
+   * ahead of storage.
+   */
   private save(room: RoomDocument): void {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO room (id, document) VALUES (1, ?)
-       ON CONFLICT (id) DO UPDATE SET document = excluded.document`,
-      JSON.stringify(room)
-    )
+    const { sql } = this.ctx.storage
+    this.ctx.storage.transactionSync(() => {
+      // Only now, because a socket to an unknown room must not write anything. Closing a room drops
+      // the table again.
+      if (!this.room) {
+        sql.exec('CREATE TABLE IF NOT EXISTS room (id INTEGER PRIMARY KEY, document TEXT NOT NULL)')
+      }
+      sql.exec(
+        `INSERT INTO room (id, document) VALUES (1, ?)
+         ON CONFLICT (id) DO UPDATE SET document = excluded.document`,
+        JSON.stringify(room)
+      )
+    })
     this.room = room
-    this.scheduleAlarm()
+    // Whatever ends a visit names it here in the same write.
+    this.rememberEnded(room.report.released)
+    this.clock.check()
   }
 
-  /** Saves a change, shows it to everyone in the room, and tells the lobby if it matters there. */
-  private commit(change: Change, request?: Parameters<typeof advance>[2]): void {
-    this.save(advance(this.room!, change.state, request))
+  /**
+   * Saves a change, shows it to everyone in the room, and tells the lobby if it matters there.
+   * `room` is what the change starts from, if that is not the stored document itself.
+   */
+  private commit(
+    change: Change,
+    { room = this.room!, request }: { room?: RoomDocument; request?: MemberRequest } = {}
+  ): void {
+    const next = advance(room, change.state)
+    this.save(request ? complete(next, request) : next)
     this.announce(change.events)
     this.reportSoon()
   }
@@ -534,6 +551,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
 
   // Broadcasts
 
+  /** All sockets for which `isCurrent` holds. A room can have hundreds, so they share one look-up. */
   private currentSockets() {
     const members = this.room ? membersOf(this.room.game) : []
     const generations = new Map(
@@ -542,7 +560,8 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
         .map(member => [member.playerId, member.generation])
     )
     return this.openSockets().filter(
-      ({ connection }) => generations.get(connection.playerId) === connection.generation
+      ({ connection: { playerId, instanceId, generation } }) =>
+        this.isRoom(instanceId) && generations.get(playerId) === generation
     )
   }
 

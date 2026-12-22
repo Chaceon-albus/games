@@ -6,7 +6,6 @@ import {
   HEARTBEAT_PONG,
   PROTOCOL_VERSION,
   requestEnvelopeSchema,
-  type ErrorCode,
   type LobbyClientFrame,
   type RequestAction,
   type RequestEnvelope,
@@ -37,7 +36,7 @@ export type Reply = (
 
 // Sockets can stay connected through a code update while their object hibernates, so this has to
 // change together with the shape of the attachment.
-const ATTACHMENT_VERSION = 1
+const ATTACHMENT_VERSION = 2
 
 /** Kept with the socket by the runtime, so it survives hibernation. */
 type Attachment<C extends Connection> =
@@ -59,7 +58,7 @@ export abstract class SocketObject<
   // By connectionId. A pending timer keeps the object in memory, so a timer can only get lost
   // together with its socket.
   private readonly authenticationTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  private hasStarted = false
+  private needsCheck = true
 
   protected abstract readonly requestSchema: {
     safeParse(value: unknown): { success: true; data: F } | { success: false }
@@ -84,45 +83,61 @@ export abstract class SocketObject<
 
   protected abstract handleRequest(ws: WebSocket, connection: C, frame: F): Reply | Promise<Reply>
 
-  /** Runs once per instance, before its first event. */
-  protected handleStart(): void {}
+  /**
+   * Finds what went unnoticed while the object was gone, or what a failure left undone. Runs before
+   * the first event and before the next one after every failure.
+   */
+  protected abstract checkState(): void
 
-  /** Has to run at the beginning of every event. */
+  /** Has to run at the beginning of every event. If it throws, that has to end in `fail`. */
   protected prepare(): void {
-    if (this.hasStarted) return
-    this.hasStarted = true
+    if (!this.needsCheck) return
+    this.needsCheck = false
+    for (const ws of this.ctx.getWebSockets()) {
+      // Left over from another version of this code. The client reconnects.
+      if (!this.attachmentOf(ws)) closeQuietly(ws, CLOSE.UNAUTHORIZED)
+    }
+    this.checkState()
+  }
+
+  /** Runs a call from outside. The caller hears of a failure, and so does the next event here. */
+  protected async perform<T>(activity: string, run: () => T | Promise<T>): Promise<T> {
     try {
-      for (const ws of this.ctx.getWebSockets()) {
-        // Left over from another version of this code. The client reconnects.
-        if (!this.attachmentOf(ws)) closeQuietly(ws, CLOSE.UNAUTHORIZED)
-      }
-      this.handleStart()
+      this.prepare()
+      return await run()
     } catch (error) {
-      this.hasStarted = false
+      this.fail(activity, error)
       throw error
     }
   }
 
+  protected fail(activity: string, error: unknown): void {
+    console.error(`${this.constructor.name}: ${activity} failed`, error)
+    this.needsCheck = true
+    this.recover()
+  }
+
+  /** Discards in-memory state that a failure may have left inconsistent. */
+  protected recover(): void {}
+
   /** Runs once when an established connection has ended, whichever side ended it. */
   protected handleDisconnect(_connection: C): void {}
-
-  /** Discards in-memory state that an unexpected error may have left inconsistent. */
-  protected recover(): void {}
 
   // Events
 
   /** Accepts a socket. The Worker has already checked the origin and that this is an upgrade. */
-  override fetch(_request: Request): Response {
-    this.prepare()
-    const { 0: client, 1: server } = new WebSocketPair()
-    this.ctx.acceptWebSocket(server)
-    const connectionId = crypto.randomUUID()
-    this.attach(server, { phase: 'new', connectionId })
-    this.authenticationTimers.set(
-      connectionId,
-      setTimeout(() => this.disconnect(server, CLOSE.UNAUTHORIZED), AUTHENTICATION_TIMEOUT_MS)
-    )
-    return new Response(null, { status: 101, webSocket: client })
+  override fetch(_request: Request): Promise<Response> {
+    return this.perform('Connecting', () => {
+      const { 0: client, 1: server } = new WebSocketPair()
+      this.ctx.acceptWebSocket(server)
+      const connectionId = crypto.randomUUID()
+      this.attach(server, { phase: 'new', connectionId })
+      this.authenticationTimers.set(
+        connectionId,
+        setTimeout(() => this.disconnect(server, CLOSE.UNAUTHORIZED), AUTHENTICATION_TIMEOUT_MS)
+      )
+      return new Response(null, { status: 101, webSocket: client })
+    })
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -170,10 +185,8 @@ export abstract class SocketObject<
     }
     this.attach(ws, { phase: 'authenticating', connectionId })
     try {
-      this.prepare()
-      await this.authenticate(ws, connectionId, ticket)
-    } catch (error) {
-      this.fail('Authentication', error)
+      await this.perform('Authentication', () => this.authenticate(ws, connectionId, ticket))
+    } catch {
       this.reject(ws, CLOSE.UNAUTHORIZED, refuse('INTERNAL_ERROR', 'Authentication failed'))
     }
   }
@@ -181,25 +194,27 @@ export abstract class SocketObject<
   private async handleFrame(ws: WebSocket, connection: C, message: string): Promise<void> {
     const json = parseJson(message)
     const envelope = requestEnvelopeSchema.safeParse(json).data
+    let reply: Reply | null
     try {
-      this.prepare()
-      if (!this.isCurrent(connection)) return
-      if (!this.limiter.allowFrame(connection.playerId, Date.now())) {
-        this.sendError(ws, refuse('RATE_LIMITED', 'Too many frames'), envelope)
-      } else {
+      reply = await this.perform('Request', () => {
+        if (!this.isCurrent(connection)) return null
+        if (!this.limiter.allowFrame(connection.playerId, Date.now())) {
+          return refuse('RATE_LIMITED', 'Too many frames')
+        }
         const frame = this.requestSchema.safeParse(json)
-        const reply = frame.success
-          ? await this.handleRequest(ws, connection, frame.data)
-          : this.refuseMalformed(envelope)
-        if (reply.ok && frame.success) this.sendAck(ws, frame.data, reply.roomId)
-        else if (!reply.ok) this.sendError(ws, reply, envelope)
-        reply.followUp?.()
-      }
-    } catch (error) {
-      this.fail('Request', error)
-      this.sendError(ws, refuse('INTERNAL_ERROR', 'The request failed'), envelope)
+        if (!frame.success) return this.refuseMalformed(envelope)
+        return this.handleRequest(ws, connection, frame.data)
+      })
+    } catch {
+      reply = refuse('INTERNAL_ERROR', 'The request failed')
     }
-    if (this.limiter.detectFlood(connection.playerId)) this.disconnect(ws, CLOSE.POLICY_VIOLATION)
+    if (!reply) return
+    this.sendReply(ws, envelope, reply)
+    reply.followUp?.()
+    const isRateRejection = !reply.ok && reply.code === 'RATE_LIMITED'
+    if (this.limiter.detectFlood(connection.playerId, isRateRejection)) {
+      this.disconnect(ws, CLOSE.POLICY_VIOLATION)
+    }
   }
 
   private refuseMalformed(envelope: RequestEnvelope | undefined): Reply {
@@ -213,6 +228,11 @@ export abstract class SocketObject<
   /** True as long as the socket still waits for the outcome of its authentication. */
   protected isAuthenticating(ws: WebSocket): boolean {
     return ws.readyState === WebSocket.OPEN && this.attachmentOf(ws)?.phase === 'authenticating'
+  }
+
+  /** Whether a socket may still act. During an `await` it can have been replaced or lost. */
+  protected isEstablished(ws: WebSocket): boolean {
+    return ws.readyState === WebSocket.OPEN && this.attachmentOf(ws)?.phase === 'ready'
   }
 
   protected establish(ws: WebSocket, connectionId: string, connection: C): void {
@@ -234,12 +254,12 @@ export abstract class SocketObject<
     const attachment = this.attachmentOf(ws)
     if (attachment) this.attach(ws, { phase: 'closed' })
     closeQuietly(ws, close)
+    if (attachment?.phase === 'new' || attachment?.phase === 'authenticating') {
+      this.clearAuthenticationTimer(attachment.connectionId)
+    }
     try {
       this.prepare()
       if (attachment?.phase === 'ready') this.handleDisconnect(attachment.connection)
-      else if (attachment && attachment.phase !== 'closed') {
-        this.clearAuthenticationTimer(attachment.connectionId)
-      }
     } catch (error) {
       this.fail('Disconnect', error)
     }
@@ -254,11 +274,6 @@ export abstract class SocketObject<
       const { connection, lastFrameAt } = attachment
       return [{ ws, connection, lastSeenAt: Math.max(lastFrameAt, lastPing) }]
     })
-  }
-
-  protected fail(activity: string, error: unknown): void {
-    console.error(`${this.constructor.name}: ${activity} failed`, error)
-    this.recover()
   }
 
   // Internals
@@ -278,16 +293,15 @@ export abstract class SocketObject<
     return attachment?.version === ATTACHMENT_VERSION ? attachment : null
   }
 
-  private sendAck(ws: WebSocket, { requestId, action }: F, roomId?: string): void {
-    send(ws, { type: 'action_ack', data: { requestId, action, roomId } })
-  }
-
-  private sendError(
-    ws: WebSocket,
-    { code, message }: { code: ErrorCode; message: string },
-    envelope: RequestEnvelope | undefined
-  ): void {
-    send(ws, { type: 'error_message', data: { code, message, ...envelope } })
+  private sendReply(ws: WebSocket, envelope: RequestEnvelope | undefined, reply: Reply): void {
+    if (!reply.ok) {
+      const { code, message } = reply
+      send(ws, { type: 'error_message', data: { code, message, ...envelope } })
+    } else if (envelope?.action) {
+      // Every frame that can succeed has both.
+      const { requestId, action } = envelope
+      send(ws, { type: 'action_ack', data: { requestId, action, roomId: reply.roomId } })
+    }
   }
 }
 

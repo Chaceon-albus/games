@@ -2,6 +2,7 @@ import {
   COMPLETED_REQUESTS_KEPT,
   MAX_PLAYERS_PER_ROOM,
   MAX_SPECTATORS_PER_ROOM,
+  PEER_RETRY_DELAY_MS,
   ROOM_CHECK_IN_INTERVAL_MS,
   SESSION_REFRESH_INTERVAL_MS,
   SESSION_TTL_MS,
@@ -38,11 +39,20 @@ interface CompletedRequest {
   requestId: string
 }
 
+interface Session extends PlayerProfile {
+  lastSeenAt: number
+}
+
+/** A condition on a row of `sessions` */
+const IS_NO_MEMBER =
+  'NOT EXISTS (SELECT 1 FROM memberships WHERE memberships.player_id = sessions.player_id)'
+
 /**
  * The tables of the lobby. All methods are synchronous, and callers combine them in `transaction`.
  *
  * The daily quota counts every written row and index entry, so there is an index only where a table
- * can grow large. Rooms and memberships stay small enough to be scanned.
+ * can grow large. Rooms and memberships stay small enough to be scanned. Sessions do not, and an
+ * alarm follows every join, so nothing may ever read all of them.
  */
 export class LobbyStore {
   private readonly sql: SqlStorage
@@ -56,6 +66,7 @@ export class LobbyStore {
         nickname TEXT NOT NULL,
         last_seen_at INTEGER NOT NULL
       ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS sessions_by_age ON sessions (last_seen_at, player_id);
       CREATE TABLE IF NOT EXISTS tickets (
         ticket_hash TEXT PRIMARY KEY,
         player_id TEXT NOT NULL,
@@ -110,24 +121,34 @@ export class LobbyStore {
     )
   }
 
-  /** Finds the player behind a token and counts as a sign of life from them. */
+  /**
+   * Finds the player behind a token who wants something, which counts as a sign of life. An expired
+   * session grants nothing, whether or not it has been swept already.
+   */
   useSession(tokenHash: string, now: number): PlayerProfile | null {
-    const session = this.first<{ playerId: string; nickname: string; lastSeenAt: number }>(
-      `SELECT player_id AS playerId, nickname, last_seen_at AS lastSeenAt
-       FROM sessions WHERE token_hash = ?`,
-      tokenHash
-    )
+    return this.use(this.findSession('token_hash', tokenHash), now)
+  }
+
+  /** The same for a player who is known by a ticket or a socket. */
+  usePlayer(playerId: string, now: number): PlayerProfile | null {
+    return this.use(this.findSession('player_id', playerId), now)
+  }
+
+  private use(session: Session | null, now: number): PlayerProfile | null {
     if (!session) return null
     const { playerId, nickname, lastSeenAt } = session
+    // Whoever is in a room is not idle, however long ago their last request to the lobby was.
     if (lastSeenAt <= now - SESSION_TTL_MS && !this.findMembership(playerId)) return null
-    this.refreshSession(playerId, now)
+    if (lastSeenAt <= now - SESSION_REFRESH_INTERVAL_MS) this.refreshSession(playerId, now)
     return { playerId, nickname }
   }
 
-  findPlayer(playerId: string): PlayerProfile | null {
-    return this.first<{ playerId: string; nickname: string }>(
-      'SELECT player_id AS playerId, nickname FROM sessions WHERE player_id = ?',
-      playerId
+  /** Finds a session whatever its age. */
+  findSession(column: 'token_hash' | 'player_id', value: string): Session | null {
+    return this.first<{ playerId: string; nickname: string; lastSeenAt: number }>(
+      `SELECT player_id AS playerId, nickname, last_seen_at AS lastSeenAt
+       FROM sessions WHERE ${column} = ?`,
+      value
     )
   }
 
@@ -138,12 +159,11 @@ export class LobbyStore {
     this.sql.exec('DELETE FROM completed_requests WHERE player_id = ?', playerId)
   }
 
-  /** Whoever is in a room is not idle, however long ago their last request to the lobby was. */
+  /** The players whose sessions have expired, by the same rule as in `use`. */
   findIdlePlayers(now: number): string[] {
     return this.sql
       .exec<{ playerId: string }>(
-        `SELECT player_id AS playerId FROM sessions WHERE last_seen_at <= ?
-         AND player_id NOT IN (SELECT player_id FROM memberships)`,
+        `SELECT player_id AS playerId FROM sessions WHERE last_seen_at <= ? AND ${IS_NO_MEMBER}`,
         now - SESSION_TTL_MS
       )
       .toArray()
@@ -161,8 +181,13 @@ export class LobbyStore {
 
   // Tickets
 
+  /**
+   * Adds a ticket and voids every older one of the player. A client that gave up on a connection
+   * asks for a new ticket, and must not lose the new connection to the old one when that gets
+   * through after all.
+   */
   addTicket(ticketHash: string, playerId: string, membershipId: string | null, now: number): void {
-    this.deleteExpiredTickets(now)
+    this.sql.exec('DELETE FROM tickets WHERE player_id = ? OR expires_at <= ?', playerId, now)
     this.sql.exec(
       `INSERT INTO tickets (ticket_hash, player_id, membership_id, expires_at)
        VALUES (?, ?, ?, ?)`,
@@ -299,7 +324,12 @@ export class LobbyStore {
       instanceId,
       reportedAt
     )
-    if (rowsWritten > 0 && !isAlive) this.deleteRoom(instanceId)
+    if (rowsWritten === 0 || isAlive) return
+    // A room exists only once somebody has arrived there, which may be about to happen.
+    const isExpected = this.findMembershipsOf(instanceId).some(
+      ({ state, expiresAt }) => state === 'reserved' && expiresAt! > now
+    )
+    if (!isExpected) this.deleteRoom(instanceId)
   }
 
   /** Deletes a room and ends every visit to it. */
@@ -337,6 +367,15 @@ export class LobbyStore {
 
   findDueMemberships(now: number, limit: number): Membership[] {
     return this.selectMemberships('WHERE expires_at <= ? ORDER BY expires_at LIMIT ?', now, limit)
+  }
+
+  /** Ends a player's visit as far as the lobby is concerned. The room has to be told next. */
+  startRelease(playerId: string, now: number): Membership | null {
+    const membership = this.findMembership(playerId)
+    if (!membership || membership.state === 'releasing') return membership
+    const expiresAt = now + PEER_RETRY_DELAY_MS
+    this.updateMembership(membership, 'releasing', expiresAt)
+    return { ...membership, state: 'releasing', expiresAt }
   }
 
   /** Whether a membership is still exactly as it was read, for a decision based on that. */
@@ -454,8 +493,7 @@ export class LobbyStore {
         `SELECT MIN(at) AS at FROM (
            SELECT MIN(expires_at) AS at FROM memberships
            UNION ALL SELECT MIN(reported_at) + ? FROM rooms
-           UNION ALL SELECT MIN(last_seen_at) + ? FROM sessions
-             WHERE player_id NOT IN (SELECT player_id FROM memberships))`,
+           UNION ALL SELECT MIN(last_seen_at) + ? FROM sessions WHERE ${IS_NO_MEMBER})`,
         ROOM_CHECK_IN_INTERVAL_MS,
         SESSION_TTL_MS
       )

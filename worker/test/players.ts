@@ -47,6 +47,8 @@ export function newRequestId(): string {
 type Outcome = Extract<ServerFrame, { type: 'action_ack' | 'error_message' }>
 
 export class TestSocket {
+  /** What arrived, as it arrived. Parsing drops every field that the protocol does not know. */
+  readonly rawFrames: string[] = []
   readonly frames: ServerFrame[] = []
   closed: { code: number; reason: string } | null = null
   private readonly checks = new Set<() => void>()
@@ -54,6 +56,7 @@ export class TestSocket {
   private constructor(private readonly socket: WebSocket) {
     socket.accept()
     socket.addEventListener('message', ({ data }) => {
+      this.rawFrames.push(data as string)
       this.frames.push(serverFrameSchema.parse(JSON.parse(data as string)))
       this.notify()
     })
