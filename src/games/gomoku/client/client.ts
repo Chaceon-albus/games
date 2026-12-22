@@ -1,0 +1,919 @@
+import {
+  CHAT_HISTORY_LIMIT,
+  COMPLETED_REQUESTS_KEPT,
+  HEARTBEAT_INTERVAL_MS,
+  HEARTBEAT_TIMEOUT_MS,
+  RECONNECT_BASE_DELAY_MS,
+  RECONNECT_MAX_DELAY_MS,
+  RECONNECT_RESET_AFTER_MS,
+  REQUEST_RESEND_WINDOW_MS,
+  RETRACT_COOLDOWN_MS
+} from '@shared/gomoku/limits'
+import {
+  CLOSE,
+  DEFAULT_ROOM_CONFIG,
+  HEARTBEAT_PING,
+  HEARTBEAT_PONG,
+  lobbyClientFrameSchema,
+  PROTOCOL_VERSION,
+  roomClientFrameSchema,
+  type AuthenticateFrame,
+  type ChatMessage,
+  type ClientAction,
+  type Coord,
+  type LobbyClientFrame,
+  type LobbyRoom,
+  type RoomClientFrame,
+  type RoomConfig,
+  type RoomStateView,
+  type ServerFrame,
+  type TicketRequest
+} from '@shared/gomoku/protocol'
+import { cleanDisplayText, normalizeNickname } from '@shared/gomoku/text'
+import {
+  RealtimeConnection,
+  type Destination,
+  type RealtimeState,
+  type RetryPace
+} from '@/lib/realtime/connection'
+import { watchPage } from '@/lib/realtime/page'
+import type { Reply } from '@/lib/realtime/pending-requests'
+import { createRandomId } from '@/lib/realtime/random-id'
+import { TabOwnership } from '@/lib/realtime/tab-ownership'
+import { createGomokuApi, type GomokuApi } from './api'
+import { readServerFrame } from './server-frame'
+import { describeChanges } from './snapshot-events'
+import type { ActionResult, ClientErrorCode, GomokuClient, GomokuEvent, GomokuState } from './types'
+
+/** Replaces the facilities of the browser in tests. */
+export interface GomokuClientOptions {
+  origin?: string
+  fetch?: typeof fetch
+  createSocket?: (url: string) => WebSocket
+  random?: () => number
+}
+
+/** Has no side effects before start(). */
+export function createGomokuClient(options: GomokuClientOptions = {}): GomokuClient {
+  return new Client(options)
+}
+
+type FrameData<T extends ServerFrame['type']> = Extract<ServerFrame, { type: T }>['data']
+type AckData = FrameData<'action_ack'>
+type ServerReply = Reply<AckData, ClientErrorCode>
+type WithoutId<F> = F extends { requestId: string } ? Omit<F, 'requestId'> : never
+type RequestBody = WithoutId<LobbyClientFrame | RoomClientFrame>
+type EntryBody = Extract<RequestBody, { action: 'create_room' | 'join_room' }>
+
+/** A public call that is still under way. */
+interface Call {
+  action: ClientAction
+  result: Promise<ActionResult>
+  resolve(result: ActionResult): void
+}
+
+/** createRoom() or joinRoom(), from the request to the lobby until the first snapshot of the room. */
+interface Entry {
+  call: Call
+  roomId: string | null // null until the lobby has picked the code of a new room
+  isAccepted: boolean // the lobby has reserved the place
+}
+
+/** leaveRoom(), until the server has confirmed that the player is out. */
+interface Departure {
+  call: Call
+  roomId: string | null // null for a new room whose code has not arrived
+  /** A cancelled entry that the lobby has yet to answer. Leaving first would let the entry win. */
+  openEntry: Entry | null
+  isSent: boolean
+  /** The lobby has refused. What verify says next decides whether the player is out regardless. */
+  failure: ClientErrorCode | null
+}
+
+const TAB_KEY = 'gomoku_tab'
+const STEP_TIMEOUT_MS = 10_000
+const RESIGN_ATTEMPTS = 3
+const LOBBY: TicketRequest = { target: 'lobby' }
+const OK: ActionResult = { ok: true }
+
+const OUTSIDE_ROOM = {
+  enteringRoomId: null,
+  room: null,
+  chat: [],
+  pendingMove: null,
+  retractReadyAt: null
+} satisfies Partial<GomokuState>
+
+const INITIAL_STATE: GomokuState = {
+  ...OUTSIDE_ROOM,
+  phase: 'starting',
+  connection: { status: 'idle', attempt: 0, retryAt: null },
+  player: null,
+  rooms: null,
+  pendingActions: new Set()
+}
+
+/**
+ * Decides where the player belongs and keeps what the page shows.
+ *
+ * #target is the one place the connection leads to. While #mustVerify is set it is only a guess, and
+ * the next attempt asks the server first. #entry and #departure are the two operations that move the
+ * player. They outlive single connections, and at most one of them exists.
+ *
+ * An attempt reads these fields at once, so they have to be right before connect() is called.
+ */
+class Client implements GomokuClient {
+  readonly #api: GomokuApi
+  readonly #socketUrl: string
+  readonly #connection: RealtimeConnection<AckData, ClientErrorCode>
+  readonly #ownership = new TabOwnership(TAB_KEY)
+
+  #state = INITIAL_STATE
+  readonly #listeners = new Set<() => void>()
+  readonly #eventListeners = new Set<(event: GomokuEvent) => void>()
+  #events: GomokuEvent[] = []
+  #isPublishing = false
+
+  /** Everything between one start() and its dispose(). */
+  #run: { controller: AbortController; unwatchPage: () => void } | null = null
+  #halted: 'replaced' | 'outdated' | null = null
+  #target = LOBBY
+  #mustVerify = true
+  #entry: Entry | null = null
+  #departure: Departure | null = null
+  readonly #calls = new Set<Call>()
+
+  #registration: Promise<ActionResult> | null = null
+  #logout: Promise<ActionResult> | null = null
+  #isRevoked = false
+  /** Why a room last turned the player away, for the message in the lobby. */
+  #refusal: ClientErrorCode | null = null
+  /** The last error of this connection that answered no request. It explains a close that follows. */
+  #serverError: ClientErrorCode | null = null
+
+  constructor(options: GomokuClientOptions) {
+    const origin = options.origin ?? location.origin
+    this.#api = createGomokuApi({
+      origin,
+      fetch: options.fetch ?? ((...request) => globalThis.fetch(...request))
+    })
+    this.#socketUrl = `${origin.replace(/^http/, 'ws')}/ws/gomoku`
+    this.#connection = new RealtimeConnection(
+      {
+        prepare: signal => this.#prepare(signal),
+        receive: text => this.#receive(text),
+        lost: closeCode => this.#onLost(closeCode),
+        changed: state => this.#onConnectionChanged(state)
+      },
+      {
+        ping: HEARTBEAT_PING,
+        pong: HEARTBEAT_PONG,
+        heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
+        heartbeatTimeoutMs: HEARTBEAT_TIMEOUT_MS,
+        stepTimeoutMs: STEP_TIMEOUT_MS,
+        reconnectBaseMs: RECONNECT_BASE_DELAY_MS,
+        reconnectMaxMs: RECONNECT_MAX_DELAY_MS,
+        reconnectResetAfterMs: RECONNECT_RESET_AFTER_MS,
+        requestTimeLimitMs: REQUEST_RESEND_WINDOW_MS,
+        maxRepeatableRequests: COMPLETED_REQUESTS_KEPT,
+        createSocket: options.createSocket ?? (url => new WebSocket(url)),
+        random: options.random ?? Math.random
+      }
+    )
+  }
+
+  // Reading
+
+  getState(): GomokuState {
+    return this.#state
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener)
+    return () => this.#listeners.delete(listener)
+  }
+
+  onEvent(listener: (event: GomokuEvent) => void): () => void {
+    this.#eventListeners.add(listener)
+    return () => this.#eventListeners.delete(listener)
+  }
+
+  // Lifetime
+
+  start(): void {
+    if (this.#run) return
+    this.#run = {
+      controller: new AbortController(),
+      unwatchPage: watchPage({
+        onWake: reason => this.#connection.wake(reason),
+        onHide: () => this.#ownership.release()
+      })
+    }
+    this.#ownership.claim()
+    this.#verifyNow()
+  }
+
+  dispose(): void {
+    if (!this.#run) return
+    this.#run.controller.abort()
+    this.#run.unwatchPage()
+    this.#run = null
+    this.#ownership.release()
+    this.#reset('starting', 'NOT_CONNECTED')
+    this.#events = []
+  }
+
+  resume(): void {
+    if (!this.#run || this.#state.phase === 'signed-out' || this.#halted === 'outdated') return
+    const isTakeover = this.#halted === 'replaced' || !this.#ownership.keep()
+    this.#ownership.claim()
+    if (isTakeover) {
+      // The other tab may have moved the player.
+      this.#halted = null
+      this.#verifyNow()
+    } else {
+      this.#connection.wake('visible')
+    }
+  }
+
+  // Session
+
+  register(nickname: string): Promise<ActionResult> {
+    if (!this.#run || this.#state.phase !== 'signed-out') return refuse('NOT_CONNECTED')
+    const cleaned = normalizeNickname(nickname)
+    if (!cleaned) return refuse('INVALID_NICKNAME')
+    this.#registration ??= this.#register(cleaned, this.#run.controller.signal)
+    return this.#registration
+  }
+
+  async #register(nickname: string, signal: AbortSignal): Promise<ActionResult> {
+    const answer = await this.#api.register(nickname, signal)
+    if (signal.aborted) return failure('NOT_CONNECTED')
+    this.#registration = null
+    if (!answer.ok) return answer
+
+    this.#ownership.claim()
+    this.#mustVerify = false
+    this.#set({ phase: 'lobby', player: answer.data })
+    this.#connection.connect()
+    return OK
+  }
+
+  signOut(): Promise<ActionResult> {
+    if (!this.#run) return refuse('NOT_CONNECTED')
+    if (this.#state.phase === 'signed-out') return Promise.resolve(OK)
+    this.#logout ??= this.#logOut(this.#run.controller.signal)
+    return this.#logout
+  }
+
+  async #logOut(signal: AbortSignal): Promise<ActionResult> {
+    const answer = await this.#api.logout(signal)
+    if (signal.aborted) return failure('NOT_CONNECTED')
+    this.#logout = null
+    if (!answer.ok && answer.code !== 'INVALID_SESSION' && !this.#isRevoked) return answer
+    this.#reset('signed-out', 'NOT_CONNECTED')
+    return OK
+  }
+
+  /** The server no longer knows the session. */
+  #endSession(): void {
+    if (this.#logout) {
+      // The player asked for this. Stay on the page until the logout is answered: that answer clears
+      // the cookie, and would take the new one of a quick registration with it.
+      this.#isRevoked = true
+      this.#abandonCalls('NOT_CONNECTED')
+      this.#connection.stop('NOT_CONNECTED')
+      return
+    }
+    const wasSignedIn = this.#state.player !== null
+    this.#reset('signed-out', 'INVALID_SESSION')
+    if (wasSignedIn) this.#emit({ type: 'signed_out' })
+  }
+
+  /** Forgets everything. Calls that are still under way fail with the code. */
+  #reset(phase: 'starting' | 'signed-out', code: ClientErrorCode): void {
+    this.#abandonCalls(code)
+    this.#connection.stop(code)
+    this.#calls.clear()
+    this.#registration = null
+    this.#logout = null
+    this.#isRevoked = false
+    this.#halted = null
+    this.#target = LOBBY
+    this.#mustVerify = true
+    this.#refusal = null
+    this.#set({ ...INITIAL_STATE, phase })
+  }
+
+  // Entering a room
+
+  createRoom(name: string, config: Partial<RoomConfig> = {}): Promise<ActionResult> {
+    const roomName = cleanDisplayText(name) || `${this.#state.player?.nickname}的房间`
+    return this.#enterRoom(null, {
+      action: 'create_room',
+      data: { name: roomName, config: { ...DEFAULT_ROOM_CONFIG, ...config } }
+    })
+  }
+
+  joinRoom(roomId: string): Promise<ActionResult> {
+    return this.#enterRoom(roomId, { action: 'join_room', data: { roomId } })
+  }
+
+  #enterRoom(roomId: string | null, body: EntryBody): Promise<ActionResult> {
+    const isMoving = this.#entry !== null || this.#departure !== null
+    if (isMoving || !this.#isLive('lobby')) return refuse('NOT_CONNECTED')
+    const entry: Entry = { call: this.#begin(body.action), roomId, isAccepted: false }
+    this.#entry = entry
+    void this.#requestEntry(entry, body)
+    return entry.call.result
+  }
+
+  async #requestEntry(entry: Entry, body: EntryBody): Promise<void> {
+    const reply = await this.#request(body)
+    const roomId = (reply.ok ? reply.ack.roomId : null) ?? entry.roomId
+    if (this.#departure?.openEntry === entry) {
+      this.#continueDeparture(this.#departure, roomId, reply)
+      return
+    }
+    // Verify may have found the new place before a lost reply could be repeated.
+    if (this.#entry !== entry || entry.isAccepted) return
+
+    if (reply.ok) {
+      // The schema guarantees that this reply names the room.
+      this.#headFor(roomId!)
+      this.#connection.connect()
+      return
+    }
+    this.#finishEntry(reply)
+    // The player holds a place that this page does not know about, or may hold one.
+    if (reply.code === 'ALREADY_IN_ROOM' || reply.code === 'TIMEOUT') this.#verifyNow()
+  }
+
+  // Leaving a room
+
+  leaveRoom(): Promise<ActionResult> {
+    if (this.#departure) return this.#departure.call.result
+    if (this.#connection.status === 'idle') return refuse('NOT_CONNECTED')
+    const { phase, room, enteringRoomId } = this.#state
+    const roomId = room?.id ?? enteringRoomId ?? this.#entry?.roomId ?? null
+    if (!roomId && !this.#entry) {
+      return phase === 'lobby' ? Promise.resolve(OK) : refuse('NOT_CONNECTED')
+    }
+
+    const departure: Departure = {
+      call: this.#begin('leave_room'),
+      roomId,
+      openEntry: this.#entry?.isAccepted === false ? this.#entry : null,
+      isSent: false,
+      failure: null
+    }
+    this.#departure = departure
+    this.#finishEntry(failure('NOT_ROOM_MEMBER'))
+    this.#set({ enteringRoomId: null, phase: room ? 'room' : 'lobby' })
+
+    if (this.#isLive('room')) void this.#sendLeave(departure)
+    else if (!departure.openEntry) this.#leaveThroughLobby(departure)
+    return departure.call.result
+  }
+
+  /** The lobby has answered the entry that this departure cancels. */
+  #continueDeparture(departure: Departure, roomId: string | null, reply: ServerReply): void {
+    departure.openEntry = null
+    departure.roomId = roomId
+    if (reply.ok || reply.code === 'TIMEOUT') {
+      this.#leaveThroughLobby(departure)
+      return
+    }
+    // A refused entry leaves nothing to undo. If the player turns out to be in another room, that is
+    // not the one they have just given up.
+    this.#finishDeparture(OK)
+    if (reply.code === 'ALREADY_IN_ROOM') this.#verifyNow()
+  }
+
+  /** The lobby can end a membership while the room itself is out of reach. */
+  #leaveThroughLobby(departure: Departure): void {
+    if (this.#isLive('lobby')) {
+      void this.#sendLeave(departure)
+    } else if (this.#target.target === 'room') {
+      this.#aim(LOBBY)
+      this.#connection.connect()
+    }
+    // Otherwise the way to the lobby is already being sought, and its first snapshot goes on here.
+  }
+
+  async #sendLeave(departure: Departure): Promise<void> {
+    departure.isSent = true
+    // Never repeated as such. If the connection breaks, the next one is asked anew.
+    const reply = await this.#request({ action: 'leave_room' }, { survivesReconnect: false })
+    if (this.#departure !== departure) return
+    departure.isSent = false
+
+    const wasAtRoom = this.#target.target === 'room'
+    if (reply.ok || reply.code === 'NOT_ROOM_MEMBER') {
+      this.#settleInLobby(null)
+      if (wasAtRoom) this.#connection.connect()
+    } else if (reply.code === 'TIMEOUT' && (wasAtRoom || !this.#isLive('lobby'))) {
+      this.#leaveThroughLobby(departure)
+    } else if (wasAtRoom) {
+      this.#finishDeparture(reply)
+    } else {
+      departure.failure = reply.code
+      this.#verifyNow()
+    }
+  }
+
+  // Other actions
+
+  refreshRooms(): Promise<ActionResult> {
+    return this.#perform('lobby', { action: 'list_rooms' })
+  }
+
+  setReady(ready: boolean): Promise<ActionResult> {
+    return this.#perform('room', { action: 'toggle_ready', data: { ready } })
+  }
+
+  async placeStone({ row, col }: Coord): Promise<ActionResult> {
+    const { room, pendingMove } = this.#state
+    if (!room || !this.#isLive('room')) return failure('NOT_CONNECTED')
+    const isTurn = room.status === 'playing' && room.turn === room.self.color
+    if (!isTurn || pendingMove || isOccupied(room, { row, col })) {
+      return failure('PERMISSION_DENIED')
+    }
+
+    const move = { row, col }
+    this.#set({ pendingMove: move })
+    const result = await this.#performInMatch(match => ({
+      action: 'place_stone',
+      data: { ...match, ...move }
+    }))
+    // By now this can be another move, in the next match.
+    if (this.#state.pendingMove === move) this.#set({ pendingMove: null })
+    return result
+  }
+
+  async requestRetract(): Promise<ActionResult> {
+    const result = await this.#performInMatch(match => ({ action: 'request_retract', data: match }))
+    // Counted from the reply, so that it does not end before the cooldown on the server.
+    if (result.ok) this.#set({ retractReadyAt: Date.now() + RETRACT_COOLDOWN_MS })
+    return result
+  }
+
+  respondRetract(agree: boolean): Promise<ActionResult> {
+    return this.#performInMatch(match => ({ action: 'retract_respond', data: { ...match, agree } }))
+  }
+
+  /**
+   * A player gives up the match and not a position, so a stone that arrives at the same moment is no
+   * reason to ask them again. The server sends every change before it refuses a request for being
+   * outdated, so by then the state holds the revision to repeat it with.
+   */
+  async resign(): Promise<ActionResult> {
+    const { room } = this.#state
+    if (!room || !this.#isLive('room')) return failure('NOT_CONNECTED')
+    const { matchId } = room
+    if (!matchId) return failure('PERMISSION_DENIED')
+
+    const call = this.#begin('resign')
+    let expectedRevision = room.revision
+    let reply: ServerReply
+    for (let attempt = 1; ; attempt++) {
+      reply = await this.#request({ action: 'resign', data: { matchId, expectedRevision } })
+      const { room: current } = this.#state
+      const isStale = !reply.ok && reply.code === 'STALE_STATE'
+      const isStillPlaying = current?.matchId === matchId && current.status === 'playing'
+      if (!isStale || !isStillPlaying || attempt === RESIGN_ATTEMPTS) break
+      expectedRevision = current.revision
+    }
+    this.#finish(call, reply.ok ? OK : reply)
+    return call.result
+  }
+
+  configureRoom(changes: Partial<RoomConfig>): Promise<ActionResult> {
+    return this.#perform('room', { action: 'configure_room', data: { config: changes } })
+  }
+
+  claimSeat(): Promise<ActionResult> {
+    return this.#perform('room', { action: 'claim_seat' })
+  }
+
+  sendChat(text: string): Promise<ActionResult> {
+    return this.#perform('room', { action: 'send_chat', data: { text } })
+  }
+
+  /** Names the position the player is looking at, so that the server can refuse an outdated one. */
+  #performInMatch(
+    build: (match: { matchId: string; expectedRevision: number }) => RequestBody
+  ): Promise<ActionResult> {
+    const { room } = this.#state
+    if (!room || !this.#isLive('room')) return refuse('NOT_CONNECTED')
+    if (!room.matchId) return refuse('PERMISSION_DENIED')
+    const match = { matchId: room.matchId, expectedRevision: room.revision }
+    return this.#perform('room', build(match))
+  }
+
+  async #perform(where: TicketRequest['target'], body: RequestBody): Promise<ActionResult> {
+    if (!this.#isLive(where)) return failure('NOT_CONNECTED')
+    const call = this.#begin(body.action)
+    const reply = await this.#request(body)
+    this.#finish(call, reply.ok ? OK : reply)
+    return call.result
+  }
+
+  // Requests and calls
+
+  #isLive(where: TicketRequest['target']): boolean {
+    return this.#connection.status === 'synced' && this.#target.target === where
+  }
+
+  #request(body: RequestBody, options?: { survivesReconnect: boolean }): Promise<ServerReply> {
+    const requestId = createRandomId()
+    const isLobby = this.#target.target === 'lobby'
+    const schema = isLobby ? lobbyClientFrameSchema : roomClientFrameSchema
+    const frame = schema.safeParse({ ...body, requestId })
+    if (!frame.success) return refuse('INVALID_PAYLOAD')
+    return this.#connection.request(requestId, JSON.stringify(frame.data), options)
+  }
+
+  #begin(action: ClientAction): Call {
+    let resolve!: Call['resolve']
+    const result = new Promise<ActionResult>(settle => (resolve = settle))
+    const call = { action, result, resolve }
+    this.#calls.add(call)
+    this.#updatePendingActions()
+    return call
+  }
+
+  #finish(call: Call, result: ActionResult): void {
+    if (this.#calls.delete(call)) this.#updatePendingActions()
+    call.resolve(result)
+  }
+
+  #finishEntry(result: ActionResult): void {
+    const entry = this.#entry
+    this.#entry = null
+    if (entry) this.#finish(entry.call, result)
+  }
+
+  #finishDeparture(result: ActionResult): void {
+    const departure = this.#departure
+    this.#departure = null
+    if (departure) this.#finish(departure.call, result)
+  }
+
+  /** Settles the two operations that outlive a connection. The connection settles all others. */
+  #abandonCalls(code: ClientErrorCode): void {
+    this.#finishEntry(failure(code))
+    this.#finishDeparture(failure(code))
+  }
+
+  #updatePendingActions(): void {
+    const actions = new Set([...this.#calls].map(call => call.action))
+    const current = this.#state.pendingActions
+    const isSame =
+      actions.size === current.size && [...actions].every(action => current.has(action))
+    if (!isSame) this.#set({ pendingActions: actions })
+  }
+
+  // Finding the way
+
+  async #prepare(signal: AbortSignal): Promise<Destination | RetryPace> {
+    if (!this.#checkOwnership()) return 'soon'
+    if (this.#mustVerify) {
+      const session = await this.#api.verify(signal)
+      if (signal.aborted) return 'soon'
+      if (!session.ok) return paceAfter(session.code)
+      if (!session.data.valid) {
+        this.#endSession()
+        return 'soon'
+      }
+      this.#mustVerify = false
+      this.#identify(session.data)
+      this.#locate(session.data.roomId)
+    }
+
+    const target = this.#target
+    const answer = await this.#api.issueTicket(target, signal)
+    if (signal.aborted) return 'soon'
+    if (!answer.ok) {
+      if (answer.code === 'INVALID_SESSION') this.#endSession()
+      if (answer.code === 'NOT_ROOM_MEMBER') this.#reconsider(answer.code)
+      return paceAfter(answer.code)
+    }
+    // Another tab may have opened while the ticket was on its way.
+    if (!this.#checkOwnership()) return 'soon'
+
+    this.#serverError = null
+    const authentication: AuthenticateFrame = {
+      action: 'authenticate',
+      data: { protocolVersion: PROTOCOL_VERSION, ticket: answer.data.ticket }
+    }
+    const query = target.target === 'room' ? `?roomId=${target.roomId}` : ''
+    return { url: this.#socketUrl + query, firstFrame: JSON.stringify(authentication) }
+  }
+
+  #checkOwnership(): boolean {
+    const isOwner = this.#ownership.keep()
+    if (!isOwner) this.#halt('replaced', 'NOT_CONNECTED')
+    return isOwner
+  }
+
+  /**
+   * Tabs share one cookie, so another tab can change who this one is. Nothing of the former player
+   * may then reach the server in the name of the new one. Returns false after such a change.
+   */
+  #identify({ playerId, nickname }: { playerId: string; nickname: string }): boolean {
+    const { player, phase } = this.#state
+    if (player?.playerId === playerId) return true
+    if (player) {
+      this.#connection.failRequests('TIMEOUT')
+      this.#abandonCalls('NOT_CONNECTED')
+      this.#refusal = null
+      this.#set({ ...OUTSIDE_ROOM, rooms: null, phase: phase === 'room' ? 'lobby' : phase })
+    }
+    this.#set({ player: { playerId, nickname } })
+    return player === null
+  }
+
+  /** Verify has said which room the player is in. */
+  #locate(roomId: string | null): void {
+    const departure = this.#departure
+    if (roomId === null) {
+      // An entry that the lobby has yet to answer is repeated there, and its reply decides.
+      const hasOpenEntry = this.#entry ? !this.#entry.isAccepted : !!departure?.openEntry
+      if (!hasOpenEntry) this.#settleInLobby(this.#refusal)
+    } else if (!departure) {
+      this.#headFor(roomId)
+    } else {
+      const isInThatRoom = departure.roomId === null || departure.roomId === roomId
+      const { failure: code } = departure
+      if (isInThatRoom && !code) {
+        this.#aim(LOBBY)
+      } else {
+        this.#finishDeparture(isInThatRoom && code ? failure(code) : OK)
+        this.#headFor(roomId)
+      }
+    }
+    this.#refusal = null
+  }
+
+  /** The player holds a place in this room. The page stays as it is until the room answers. */
+  #headFor(roomId: string): void {
+    this.#aim({ target: 'room', roomId })
+    const entry = this.#entry
+    if (entry && entry.roomId !== null && entry.roomId !== roomId) {
+      this.#finishEntry(failure('ALREADY_IN_ROOM'))
+    } else if (entry) {
+      entry.roomId = roomId
+      entry.isAccepted = true
+    }
+    const { room, phase } = this.#state
+    if (room?.id === roomId) return
+    this.#set({
+      ...OUTSIDE_ROOM,
+      enteringRoomId: roomId,
+      phase: phase === 'room' ? 'lobby' : phase
+    })
+  }
+
+  /** The player is in no room. Settles whatever was waiting for one. */
+  #settleInLobby(code: ClientErrorCode | null): void {
+    const { room, enteringRoomId } = this.#state
+    const wasAtRoom = room !== null || enteringRoomId !== null
+    const isAnswered = this.#entry !== null || this.#departure !== null
+    this.#aim(LOBBY)
+    this.#set({ ...OUTSIDE_ROOM, phase: 'lobby' })
+    this.#finishDeparture(OK)
+    this.#finishEntry(failure(code ?? 'ROOM_UNAVAILABLE'))
+    if (wasAtRoom && !isAnswered) this.#emit({ type: 'room_lost', code })
+  }
+
+  #aim(target: TicketRequest): void {
+    if (isSameTarget(target, this.#target)) return
+    this.#target = target
+    this.#connection.failRequests('TIMEOUT')
+  }
+
+  /** The room has turned the player away. The next attempt asks where they belong. */
+  #reconsider(code: ClientErrorCode): void {
+    this.#refusal = code
+    this.#mustVerify = true
+  }
+
+  #verifyNow(): void {
+    this.#mustVerify = true
+    this.#connection.connect()
+  }
+
+  #halt(reason: 'replaced' | 'outdated', code: ClientErrorCode): void {
+    this.#halted = reason
+    this.#abandonCalls(code)
+    this.#set({ enteringRoomId: null })
+    this.#connection.stop(code)
+  }
+
+  // Connection
+
+  #onLost(closeCode: number | null): RetryPace {
+    switch (closeCode) {
+      case CLOSE.UNAUTHORIZED.code:
+        this.#mustVerify = true
+        break
+      case CLOSE.SESSION_REPLACED.code:
+        this.#halt('replaced', 'NOT_CONNECTED')
+        break
+      case CLOSE.LEFT_ROOM.code:
+        if (this.#target.target === 'room') {
+          this.#settleInLobby(null)
+          this.#connection.connect()
+        }
+        break
+      case CLOSE.ROOM_UNAVAILABLE.code:
+        this.#reconsider(this.#serverError ?? 'ROOM_UNAVAILABLE')
+        break
+      case CLOSE.PROTOCOL_MISMATCH.code:
+        this.#halt('outdated', 'PROTOCOL_MISMATCH')
+        break
+      case CLOSE.SESSION_REVOKED.code:
+        this.#endSession()
+        break
+      case CLOSE.POLICY_VIOLATION.code:
+        return 'slow'
+    }
+    return 'soon'
+  }
+
+  #onConnectionChanged({ status, attempt, retryAt }: RealtimeState): void {
+    const current = this.#state.connection
+    const next = { status: this.#halted ?? status, attempt, retryAt }
+    const isSame =
+      current.status === next.status &&
+      current.attempt === next.attempt &&
+      current.retryAt === next.retryAt
+    if (!isSame) this.#set({ connection: next })
+
+    // The blank first screen is for the first attempt only. When the player's room is out of reach,
+    // the lobby shows what is going on and offers a way out.
+    const { phase, player } = this.#state
+    const hasFailed = status === 'waiting' || this.#halted !== null
+    if (phase === 'starting' && player && hasFailed) this.#set({ phase: 'lobby' })
+  }
+
+  #receive(text: string): void {
+    const frame = readServerFrame(text)
+    if (frame === 'unknown') return
+    if (frame === 'invalid') {
+      // Skipping it could leave a board on screen that is no longer true.
+      console.error('Received an invalid frame')
+      this.#connection.abandon()
+      return
+    }
+
+    switch (frame.type) {
+      case 'authenticated':
+        this.#onAuthenticated(frame.data)
+        break
+      case 'room_list':
+        if (this.#target.target === 'lobby') this.#onRoomList(frame.data)
+        break
+      case 'room_state':
+        if (this.#target.target === 'room' && this.#target.roomId === frame.data.id) {
+          this.#onRoomState(frame.data)
+        }
+        break
+      case 'chat_message':
+        if (this.#target.target === 'room') this.#onChatMessage(frame.data)
+        break
+      case 'action_ack':
+        this.#connection.settle(frame.data.requestId, { ok: true, ack: frame.data })
+        break
+      case 'error_message':
+        this.#onErrorMessage(frame.data)
+    }
+  }
+
+  #onAuthenticated({ playerId, nickname, room }: FrameData<'authenticated'>): void {
+    if (!this.#identify({ playerId, nickname })) {
+      // Only verify knows where the new player belongs.
+      this.#mustVerify = true
+      this.#connection.abandon()
+      return
+    }
+    if (room && !room.resumed) {
+      // A new visit, even if the page still shows an earlier one to the same room.
+      this.#connection.failRequests('TIMEOUT')
+      this.#set({ chat: OUTSIDE_ROOM.chat, pendingMove: null, retractReadyAt: null })
+    }
+  }
+
+  #onRoomList(rooms: LobbyRoom[]): void {
+    this.#set({ rooms })
+    if (this.#connection.status === 'synced') return
+    this.#connection.confirm()
+    const departure = this.#departure
+    if (departure && !departure.openEntry && !departure.isSent) void this.#sendLeave(departure)
+  }
+
+  #onRoomState(room: RoomStateView): void {
+    const { room: previous, pendingMove } = this.#state
+    // The snapshot on screen belongs to this very connection exactly while it is synced.
+    const isLive = this.#connection.status === 'synced' && previous !== null
+    if (isLive && room.revision < previous.revision) return
+
+    const isStillPending =
+      pendingMove !== null &&
+      previous?.matchId === room.matchId &&
+      room.status === 'playing' &&
+      !isOccupied(room, pendingMove)
+    this.#set({
+      phase: 'room',
+      room,
+      rooms: null,
+      enteringRoomId: null,
+      pendingMove: isStillPending ? pendingMove : null
+    })
+    if (isLive) {
+      this.#emit(...describeChanges(previous, room))
+    } else {
+      this.#connection.confirm()
+      this.#finishEntry(OK)
+    }
+  }
+
+  #onChatMessage(message: ChatMessage): void {
+    const { chat } = this.#state
+    // A repeated request makes the server send the message again, under the same id.
+    if (chat.some(({ id }) => id === message.id)) return
+    this.#set({ chat: [...chat, message].slice(-CHAT_HISTORY_LIMIT) })
+  }
+
+  #onErrorMessage({ requestId, code }: FrameData<'error_message'>): void {
+    if (requestId) this.#connection.settle(requestId, { ok: false, code })
+    else this.#serverError = code
+    if (code === 'INVALID_SESSION') {
+      this.#mustVerify = true
+      this.#connection.abandon()
+    }
+  }
+
+  // Publishing
+
+  #set(changes: Partial<GomokuState>): void {
+    const keys = Object.keys(changes) as (keyof GomokuState)[]
+    if (keys.every(key => Object.is(this.#state[key], changes[key]))) return
+    this.#state = { ...this.#state, ...changes }
+    this.#publishSoon()
+  }
+
+  #emit(...events: GomokuEvent[]): void {
+    if (events.length === 0) return
+    this.#events.push(...events)
+    this.#publishSoon()
+  }
+
+  /**
+   * Listeners run once the current step is complete. They see one consistent state for everything
+   * that a frame has changed, and can call the client without cutting into a transition.
+   */
+  #publishSoon(): void {
+    if (this.#isPublishing) return
+    this.#isPublishing = true
+    queueMicrotask(() => {
+      this.#isPublishing = false
+      const events = this.#events
+      this.#events = []
+      for (const listener of [...this.#listeners]) runSafely(listener)
+      for (const event of events) {
+        for (const listener of [...this.#eventListeners]) runSafely(() => listener(event))
+      }
+    })
+  }
+}
+
+function runSafely(listener: () => void): void {
+  try {
+    listener()
+  } catch (error) {
+    console.error(error)
+  }
+}
+
+function failure(code: ClientErrorCode): { ok: false; code: ClientErrorCode } {
+  return { ok: false, code }
+}
+
+function refuse(code: ClientErrorCode): Promise<{ ok: false; code: ClientErrorCode }> {
+  return Promise.resolve(failure(code))
+}
+
+function paceAfter(code: ClientErrorCode): RetryPace {
+  return code === 'RATE_LIMITED' ? 'slow' : 'soon'
+}
+
+function isSameTarget(a: TicketRequest, b: TicketRequest): boolean {
+  if (a.target === 'lobby' || b.target === 'lobby') return a.target === b.target
+  return a.roomId === b.roomId
+}
+
+function isOccupied({ history }: RoomStateView, { row, col }: Coord): boolean {
+  return history.some(move => move.row === row && move.col === col)
+}
