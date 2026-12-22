@@ -77,7 +77,7 @@ export const roomState: RoomStateView = {
   winningLine: [],
   hostColor: 'black',
   opponentColor: 'white',
-  consecutiveGames: 0,
+  consecutiveGames: 1,
   retractPending: true,
   retractRequesterName: '小明',
   retractRequestedBySelf: false,
