@@ -46,7 +46,11 @@ export const clientFrames: { [A in ClientAction]: Extract<ClientFrame, { action:
     requestId: REQUEST_ID,
     data: { matchId: MATCH_ID, expectedRevision: 12, agree: true }
   },
-  resign: { action: 'resign', requestId: REQUEST_ID, data: { matchId: MATCH_ID } },
+  resign: {
+    action: 'resign',
+    requestId: REQUEST_ID,
+    data: { matchId: MATCH_ID, expectedRevision: 12 }
+  },
   configure_room: {
     action: 'configure_room',
     requestId: REQUEST_ID,

@@ -129,8 +129,10 @@ function deriveResult(room: RoomStateView): MatchResult | null {
   }
 }
 
+/** The room promotes the first spectator who is online, so nobody waits behind one who is not. */
 function deriveQueuePosition({ self, config, spectators }: RoomStateView): number | null {
   if (self.role !== 'spectator' || !config.autoJoinSpectator) return null
   const index = spectators.findIndex(spectator => spectator.id === self.playerId)
-  return index === -1 ? null : index + 1
+  if (index === -1) return null
+  return spectators.slice(0, index).filter(spectator => !spectator.isOffline).length + 1
 }

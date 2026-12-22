@@ -6,7 +6,9 @@
   "name": "crystal-games-dev",
   "main": "./worker/index.ts",
   "compatibility_date": "2026-12-10",
-  "observability": { "enabled": true },
+  // Open tabs of the application this one replaces carry a private player id in their socket URL and
+  // keep retrying it here, so query strings must stay out of logs and traces.
+  "observability": { "enabled": true, "redact_query_string": true },
 
   "assets": {
     "binding": "ASSETS",

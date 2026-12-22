@@ -69,6 +69,10 @@ describe('client frames', () => {
     ['a row of the wrong type', { ...stone, data: { ...stone.data, row: '7' } }],
     ['a malformed matchId', { ...stone, data: { ...stone.data, matchId: 'match-1' } }],
     ['a negative revision', { ...stone, data: { ...stone.data, expectedRevision: -1 } }],
+    [
+      'a resignation without a revision',
+      { ...clientFrames.resign, data: { matchId: clientFrames.resign.data.matchId } }
+    ],
     ['a readiness that is not boolean', { ...clientFrames.toggle_ready, data: { ready: 1 } }],
     ['an empty settings change', { ...clientFrames.configure_room, data: { config: {} } }],
     ['only unknown settings', { ...clientFrames.configure_room, data: { config: { size: 19 } } }],
@@ -142,12 +146,26 @@ describe('server frames', () => {
     expect(serverFrameSchema.safeParse(frame).success).toBe(false)
   })
 
-  it('requires matchId and matchPlayers to be null together', () => {
-    const parses = (changes: object) =>
-      roomStateViewSchema.safeParse({ ...roomState, ...changes }).success
-    expect(parses({ matchId: null, matchPlayers: null })).toBe(true)
-    expect(parses({ matchId: null })).toBe(false)
-    expect(parses({ matchPlayers: null })).toBe(false)
+  const noMatch = { matchId: null, matchPlayers: null }
+  it.each([
+    ['a running match', true, {}],
+    ['a finished match', true, { status: 'waiting', winner: 'black' }],
+    ['no match', true, { status: 'waiting', ...noMatch }],
+    ['a running match that is not identified', false, noMatch],
+    ['a winner but no match', false, { status: 'waiting', winner: 'draw', ...noMatch }],
+    ['players but no matchId', false, { status: 'waiting', matchId: null }],
+    ['a matchId but no players', false, { status: 'waiting', matchPlayers: null }]
+  ])('room state with %s: valid is %s', (_, valid, changes) => {
+    expect(roomStateViewSchema.safeParse({ ...roomState, ...changes }).success).toBe(valid)
+  })
+
+  it.each([
+    ['create_room', false],
+    ['join_room', false],
+    ['leave_room', true]
+  ])('ack of %s without a roomId: valid is %s', (action, valid) => {
+    const frame = { type: 'action_ack', data: { requestId: 'request-0001', action } }
+    expect(serverFrameSchema.safeParse(frame).success).toBe(valid)
   })
 })
 

@@ -50,7 +50,9 @@ export type GomokuEvent =
   | { type: 'match_voided' } // a seated player left or timed out, the board was cleared without a result
   | { type: 'retract_requested'; requesterName: string } // the opponent is asking this player
   | { type: 'retract_answered'; agreed: boolean } // answer to this player's own request
-  | { type: 'seat_taken'; color: StoneColor } // this spectator became a player
+  // This spectator became a player. Their colour is unknown in random mode, and while a finished match
+  // is still on the board.
+  | { type: 'seat_taken'; color: StoneColor | null }
   | { type: 'became_host' }
   | { type: 'room_lost'; code: ClientErrorCode | null } // sent back to the lobby without asking to leave
   | { type: 'signed_out' } // the session ended without the player asking for it

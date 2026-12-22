@@ -170,7 +170,7 @@ const retractRespondFrameSchema = z.object({
 const resignFrameSchema = z.object({
   action: z.literal('resign'),
   requestId: requestIdSchema,
-  data: z.object({ matchId: matchIdSchema })
+  data: z.object({ matchId: matchIdSchema, expectedRevision: countSchema })
 })
 
 const configureRoomFrameSchema = z.object({
@@ -307,7 +307,11 @@ export const roomStateViewSchema = z
     // names people from here.
     matchPlayers: z.nullable(matchPlayersSchema)
   })
-  .check(z.refine(room => (room.matchId === null) === (room.matchPlayers === null)))
+  .check(
+    z.refine(room => (room.matchId === null) === (room.matchPlayers === null)),
+    // A running or decided game always has a match on the board.
+    z.refine(room => room.matchId !== null || (room.status !== 'playing' && room.winner === ''))
+  )
 export type RoomStateView = z.infer<typeof roomStateViewSchema>
 
 export const lobbyRoomSchema = z.object({
@@ -353,12 +357,19 @@ export const serverFrameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('chat_message'), data: chatMessageSchema }),
   z.object({
     type: z.literal('action_ack'),
-    data: z.object({
-      requestId: requestIdSchema,
-      action: requestActionSchema,
-      // Set for create_room and join_room
-      roomId: z.optional(roomIdSchema)
-    })
+    data: z
+      .object({
+        requestId: requestIdSchema,
+        action: requestActionSchema,
+        // Always present for create_room and join_room: it names the room the client enters next
+        roomId: z.optional(roomIdSchema)
+      })
+      .check(
+        z.refine(
+          ({ action, roomId }) =>
+            roomId !== undefined || (action !== 'create_room' && action !== 'join_room')
+        )
+      )
   }),
   z.object({
     type: z.literal('error_message'),

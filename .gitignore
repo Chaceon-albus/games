@@ -27,7 +27,7 @@ go.work.sum
 # env file
 .env
 
-# Local secrets. The committed .env.<mode> files only name a Cloudflare environment.
+# Local secrets
 .env.local
 .env.*.local
 .dev.vars*

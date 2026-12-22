@@ -213,4 +213,12 @@ describe('queue position', () => {
     const room = snapshot(viewer, role, { config: config(autoJoin) })
     expect(deriveGameView(room).queuePosition).toBe(position)
   })
+
+  it('does not count spectators who are offline', () => {
+    const room = snapshot(lan, 'spectator', {
+      config: config(true),
+      spectators: [{ ...hong, isOffline: true }, lan]
+    })
+    expect(deriveGameView(room).queuePosition).toBe(1)
+  })
 })
