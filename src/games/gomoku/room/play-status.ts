@@ -9,6 +9,13 @@ export interface PlayStatus {
   needsPlayer: boolean
 }
 
+/** Takes the place of the state of play once the player has asked to leave. */
+export const LEAVING: PlayStatus = {
+  title: '正在离开房间…',
+  detail: '请稍候',
+  needsPlayer: false
+}
+
 const COLOR_NAMES: Record<StoneColor, string> = { black: '黑', white: '白' }
 
 /** The state of play in one sentence, with one quieter line below it. */

@@ -5,6 +5,7 @@ import type { GameView } from '../client/view'
 import { reportFailure } from '../errors'
 import { useConfirmMoves } from '../preferences'
 import { playStoneSound } from '../sound'
+import { useCanAct } from '../use-can-act'
 import { coordName, isSameCoord } from './coordinates'
 
 export interface StonePlacement {
@@ -20,12 +21,12 @@ export interface StonePlacement {
 
 export function useStonePlacement(room: RoomStateView, view: GameView): StonePlacement {
   const client = useGomokuClient()
-  const isSynced = useGomokuState(state => state.connection.status === 'synced')
+  const canAct = useCanAct()
   const pendingCoord = useGomokuState(state => state.pendingMove)
   const [needsConfirm] = useConfirmMoves()
   const [chosen, setChosen] = useState<{ coord: Coord; position: string } | null>(null)
 
-  const playColor = isSynced && view.isMyTurn && !pendingCoord ? view.selfColor : null
+  const playColor = canAct && view.isMyTurn && !pendingCoord ? view.selfColor : null
   const canDraft = needsConfirm && playColor !== null
   const position = useMemo(() => positionOf(room), [room])
   const draftCoord = canDraft && chosen?.position === position ? chosen.coord : null

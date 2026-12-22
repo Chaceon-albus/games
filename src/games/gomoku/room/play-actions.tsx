@@ -1,4 +1,4 @@
-import type { ClientAction, RoomStateView } from '@shared/gomoku/protocol'
+import type { RoomStateView } from '@shared/gomoku/protocol'
 import type { RefObject } from 'react'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -7,6 +7,7 @@ import type { StonePlacement } from '../board/use-stone-placement'
 import { useGomokuClient, useGomokuState } from '../client/react'
 import type { GameView } from '../client/view'
 import { reportFailure } from '../errors'
+import { useIsBlocked } from '../use-can-act'
 import { isAskedToRetract, otherSeat, ownMatchId, selfSeat } from './play-status'
 import { useActionFocus } from './use-action-focus'
 import { useCountdown } from './use-countdown'
@@ -159,12 +160,5 @@ function ResignButton({ onClick }: { onClick: () => void }) {
     <Button variant="outline" className="text-destructive" blocked={isBlocked} onClick={onClick}>
       认输
     </Button>
-  )
-}
-
-/** Room actions need a live connection, and only one of a kind runs at a time. */
-function useIsBlocked(action: ClientAction): boolean {
-  return useGomokuState(
-    state => state.connection.status !== 'synced' || state.pendingActions.has(action)
   )
 }

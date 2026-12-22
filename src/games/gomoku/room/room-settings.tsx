@@ -4,9 +4,10 @@ import { useId, type ReactNode } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
-import { useGomokuClient, useGomokuState } from '../client/react'
+import { useGomokuClient } from '../client/react'
 import { reportFailure } from '../errors'
 import { useConfirmMoves, useSoundPreference } from '../preferences'
+import { useIsBlocked } from '../use-can-act'
 
 export function RoomSettings({ config, isHost }: { config: RoomConfig; isHost: boolean }) {
   return (
@@ -30,9 +31,7 @@ export function RoomSettings({ config, isHost }: { config: RoomConfig; isHost: b
 
 function HostSettings({ config }: { config: RoomConfig }) {
   const client = useGomokuClient()
-  const isBlocked = useGomokuState(
-    state => state.connection.status !== 'synced' || state.pendingActions.has('configure_room')
-  )
+  const isBlocked = useIsBlocked('configure_room')
   const change = (changes: Partial<RoomConfig>) => void reportFailure(client.configureRoom(changes))
 
   return (

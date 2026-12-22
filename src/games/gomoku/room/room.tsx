@@ -9,10 +9,11 @@ import { RoomChat } from '../chat/room-chat'
 import { useGomokuState } from '../client/react'
 import { deriveGameView } from '../client/view'
 import { ConnectionNotice } from '../connection-notice'
+import { useCanAct } from '../use-can-act'
 import { CopyRoomNumber } from './copy-room-number'
 import { LeaveButton } from './leave-button'
 import { PlayActions } from './play-actions'
-import { describePlay, ownMatchId, type PlayStatus } from './play-status'
+import { describePlay, LEAVING, ownMatchId, type PlayStatus } from './play-status'
 import { PlayerSeats } from './player-seats'
 import { RoomSettings } from './room-settings'
 import { useTurnTitle } from './use-turn-title'
@@ -26,10 +27,11 @@ export function Room({ room }: { room: RoomStateView }) {
   const placement = useStonePlacement(room, view)
   const gridRef = useRef<HTMLDivElement>(null)
   const hasSidePanel = useMediaQuery(HAS_SIDE_PANEL)
-  const status = describePlay(room, view)
-  // Without a connection nobody can act, so nothing should call for this player either.
-  const isSynced = useGomokuState(state => state.connection.status === 'synced')
-  const needsPlayer = status.needsPlayer && isSynced
+  const isLeaving = useGomokuState(state => state.pendingActions.has('leave_room'))
+  const status = isLeaving ? LEAVING : describePlay(room, view)
+  // Nothing should call for a player who cannot act.
+  const canAct = useCanAct()
+  const needsPlayer = status.needsPlayer && canAct
   useTurnTitle(needsPlayer ? status.title : null)
 
   return (
@@ -37,7 +39,9 @@ export function Room({ room }: { room: RoomStateView }) {
       <div className="room-layout">
         <RoomHeader room={room} matchId={ownMatchId(room, view)} />
         <main className="room-main">
-          <ConnectionNotice className="room-notice" />
+          <ConnectionNotice
+            className={cn('room-notice', isLeaving && !hasSidePanel && 'room-notice-below-title')}
+          />
           <PlayerSeats view={view} />
           <PlayStatusLine status={status} isActive={needsPlayer} />
           <Board

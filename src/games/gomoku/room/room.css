@@ -302,3 +302,23 @@
     grid-area: auto;
   }
 }
+
+/*
+ * Without a side panel the notice covers the state of play. A departure goes on without a connection,
+ * and the player has to see both, so the notice then takes the place of the second line only.
+ */
+.room-notice-below-title {
+  position: relative;
+  top: 0.25rem;
+  height: 0;
+  align-items: flex-start;
+  align-self: center;
+}
+.room-notice-below-title > .connection-notice-bar {
+  width: 100%;
+  padding: 0 16px;
+  background: var(--background);
+}
+.room-notice-below-title button {
+  margin: -0.5rem 0;
+}

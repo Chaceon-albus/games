@@ -5,6 +5,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { cn } from '@/lib/utils'
 import { useGomokuClient, useGomokuState } from '../client/react'
 import { reportFailure } from '../errors'
+import { useIsBlocked } from '../use-can-act'
 
 /** From here on the player sees how much room is left. */
 const COUNT_FROM = CHAT_MAX_LENGTH * 0.8
@@ -18,9 +19,7 @@ export function ChatComposer({ draft, setDraft }: ChatComposerProps) {
   const client = useGomokuClient()
   const isMuted = useGomokuState(state => state.room?.config.disableChat ?? false)
   const isSpectator = useGomokuState(state => state.room?.self.role === 'spectator')
-  const isBlocked = useGomokuState(
-    state => state.connection.status !== 'synced' || state.pendingActions.has('send_chat')
-  )
+  const isBlocked = useIsBlocked('send_chat')
   const countId = useId()
 
   const isClosed = isMuted || isSpectator
