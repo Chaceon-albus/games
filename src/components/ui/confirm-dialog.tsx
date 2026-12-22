@@ -50,7 +50,8 @@ export function ConfirmDialog({
           <AlertDialog.Description className="mt-2 text-sm text-muted-foreground">
             {description}
           </AlertDialog.Description>
-          <div className="mt-6 grid grid-cols-2 gap-3">
+          {/* Equal halves, or one below the other when enlarged text needs the width */}
+          <div className="mt-6 flex flex-wrap gap-3 *:grow *:basis-26">
             <AlertDialog.Cancel asChild>
               <Button variant="outline">{cancelLabel}</Button>
             </AlertDialog.Cancel>

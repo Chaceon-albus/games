@@ -1,4 +1,5 @@
 import { ArrowLeft } from 'lucide-react'
+import { useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { IconButton } from '@/components/ui/icon-button'
 import { useGomokuClient, useGomokuState } from '../client/react'
@@ -12,13 +13,18 @@ interface LeaveButtonProps {
 }
 
 /**
- * Leaving in the middle of a match would void it without a result, so a player resigns first. The
- * button works without a connection too: the client can leave through the lobby.
+ * Leaving in the middle of a match voids it without a result, so a player resigns first. Without a
+ * connection nobody can resign, but the client can still leave through the lobby.
  */
 export function LeaveButton({ roomId, matchId }: LeaveButtonProps) {
   const client = useGomokuClient()
   const isLeaving = useGomokuState(state => state.pendingActions.has('leave_room'))
-  const [isOpen, setIsOpen] = useMatchConfirmation(matchId)
+  const status = useGomokuState(state => state.connection.status)
+  // The page that has taken over may be playing this match, so an open question closes as well.
+  const isHalted = status === 'replaced' || status === 'outdated'
+  const [isOpen, setIsOpen] = useMatchConfirmation(isHalted ? null : matchId)
+  // Settled when the dialog opens. A button must not change its meaning under the finger.
+  const [isAbandoning, setIsAbandoning] = useState(false)
 
   const leave = () => reportFailure(client.leaveRoom())
 
@@ -33,24 +39,35 @@ export function LeaveButton({ roomId, matchId }: LeaveButtonProps) {
     else await reportFailure(Promise.resolve(result))
   }
 
+  const handleClick = () => {
+    if (!matchId) {
+      void leave()
+      return
+    }
+    setIsAbandoning(status !== 'synced')
+    setIsOpen(true)
+  }
+
+  const question = isAbandoning
+    ? {
+        title: '确定离开房间吗？',
+        description: '没有连接时无法认输。您离开后本局将作废，不计胜负。',
+        confirmLabel: '离开房间',
+        onConfirm: () => void leave()
+      }
+    : {
+        title: '对局尚未结束',
+        description: '现在离开将判定对方获得本局胜利。',
+        confirmLabel: '认输并离开',
+        onConfirm: () => void resignAndLeave()
+      }
+
   return (
     <>
-      <IconButton
-        label="离开房间"
-        blocked={isLeaving}
-        onClick={() => (matchId ? setIsOpen(true) : void leave())}
-      >
+      <IconButton label="离开房间" blocked={isLeaving || isHalted} onClick={handleClick}>
         <ArrowLeft />
       </IconButton>
-      <ConfirmDialog
-        open={isOpen}
-        onOpenChange={setIsOpen}
-        title="对局尚未结束"
-        description="现在离开将判定对方获得本局胜利。"
-        cancelLabel="继续对局"
-        confirmLabel="认输并离开"
-        onConfirm={() => void resignAndLeave()}
-      />
+      <ConfirmDialog open={isOpen} onOpenChange={setIsOpen} cancelLabel="继续对局" {...question} />
     </>
   )
 }

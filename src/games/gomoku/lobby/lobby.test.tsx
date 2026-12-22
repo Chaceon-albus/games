@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { ME, SYNCED } from '@/test/fake-gomoku-client'
 import { renderGomoku } from '@/test/render-gomoku'
 import type { LobbyRoom } from '@shared/gomoku/protocol'
-import type { ActionResult, GomokuState } from '../client/types'
+import type { ActionResult, ConnectionState, GomokuState } from '../client/types'
+
+const WAITING: ConnectionState = { status: 'waiting', attempt: 1, retryAt: null }
 
 const room = (id: string, changes: Partial<LobbyRoom> = {}): LobbyRoom => ({
   id,
@@ -136,6 +138,23 @@ describe('Lobby', () => {
     expect(within(notices).getAllByRole('listitem')).toHaveLength(1)
   })
 
+  it('says that the connection is down while a room is being entered', async () => {
+    const { client, user, update } = renderLobby([room('100001')], {
+      pendingActions: new Set(['join_room']),
+      connection: WAITING
+    })
+    expect(screen.getByText('正在进入房间…')).toBeInTheDocument()
+    expect(screen.getByText('连接已断开，正在自动重试')).toBeInTheDocument()
+    await user.click(button('立即重试'))
+    await user.click(button('取消'))
+    expect(client.calls).toEqual([['resume'], ['leaveRoom']])
+
+    update({ connection: SYNCED })
+    expect(screen.getByText('正在进入房间…')).toBeInTheDocument()
+    expect(screen.queryByText('连接已断开，正在自动重试')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '立即重试' })).not.toBeInTheDocument()
+  })
+
   describe('on the way back to a room', () => {
     const returning = () => renderLobby([room('100001')], { enteringRoomId: '100001' })
 
@@ -146,7 +165,7 @@ describe('Lobby', () => {
 
       await user.click(button('离开房间'))
       expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(
-        '如果对局仍在进行，您离开后本局将作废。'
+        '如果对局仍在进行，您离开后本局将作废，不计胜负。'
       )
       await user.click(button('继续返回'))
       expect(client.calls).toEqual([])
@@ -154,6 +173,22 @@ describe('Lobby', () => {
       await user.click(button('离开房间'))
       await user.click(button('离开房间'))
       expect(client.calls).toEqual([['leaveRoom']])
+    })
+
+    it('says that the connection is down, and still asks before leaving', async () => {
+      const { client, user, update } = returning()
+      update({ connection: WAITING })
+      expect(screen.getByText('正在返回房间…')).toBeInTheDocument()
+      expect(screen.getByText('连接已断开，正在自动重试')).toBeInTheDocument()
+      await user.click(button('立即重试'))
+      expect(client.calls).toEqual([['resume']])
+
+      await user.click(button('离开房间'))
+      // The next attempt changes the notice behind the dialog, not the question.
+      update({ connection: { status: 'connecting', attempt: 1, retryAt: null } })
+      expect(client.calls).toEqual([['resume']])
+      await user.click(button('离开房间'))
+      expect(client.calls).toEqual([['resume'], ['leaveRoom']])
     })
 
     it('forgets the question when it turns out to be another room', async () => {
@@ -165,9 +200,7 @@ describe('Lobby', () => {
   })
 
   it('blocks everything that needs a connection while there is none', async () => {
-    const { client, user } = renderLobby([room('100001')], {
-      connection: { status: 'waiting', attempt: 1, retryAt: null }
-    })
+    const { client, user } = renderLobby([room('100001')], { connection: WAITING })
     await user.click(button('加入 房间 100001'))
     await user.click(button('创建房间'))
     await user.click(button('刷新列表'))

@@ -2,20 +2,30 @@ import { cn } from '@/lib/utils'
 import { useGomokuClient, useGomokuState } from './client/react'
 import type { ConnectionState, GomokuClient } from './client/types'
 
+interface Action {
+  label: string
+  run: (client: GomokuClient) => void
+}
+
 interface Notice {
   text: string
-  action?: { label: string; run: (client: GomokuClient) => void }
+  action?: Action
   /** Usually over within a moment, so it only appears when it is not. */
   isBrief?: boolean
 }
 
 const resume = (client: GomokuClient) => client.resume()
 
+export const WAITING_NOTICE = {
+  text: '连接已断开，正在自动重试',
+  action: { label: '立即重试', run: resume }
+}
+
 const NOTICES: Record<ConnectionState['status'], Notice | null> = {
   idle: null,
   synced: null,
   connecting: { text: '正在连接…', isBrief: true },
-  waiting: { text: '连接已断开，正在自动重试', action: { label: '立即重试', run: resume } },
+  waiting: WAITING_NOTICE,
   replaced: {
     text: '您已在另一个页面打开游戏，本页已暂停',
     action: { label: '在此页继续', run: resume }
@@ -31,7 +41,6 @@ const NOTICES: Record<ConnectionState['status'], Notice | null> = {
  * nothing when it appears.
  */
 export function ConnectionNotice({ className }: { className?: string }) {
-  const client = useGomokuClient()
   const notice = useGomokuState(state => NOTICES[state.connection.status])
 
   return (
@@ -39,17 +48,22 @@ export function ConnectionNotice({ className }: { className?: string }) {
       {notice && (
         <div className="connection-notice-bar" data-brief={notice.isBrief || undefined}>
           <span>{notice.text}</span>
-          {notice.action && (
-            <button
-              type="button"
-              className="h-10 shrink-0 px-2 font-medium text-primary underline-offset-4 hover:underline"
-              onClick={() => notice.action?.run(client)}
-            >
-              {notice.action.label}
-            </button>
-          )}
+          {notice.action && <NoticeAction {...notice.action} />}
         </div>
       )}
     </div>
+  )
+}
+
+export function NoticeAction({ label, run }: Action) {
+  const client = useGomokuClient()
+  return (
+    <button
+      type="button"
+      className="h-10 shrink-0 px-2 font-medium text-primary underline-offset-4 hover:underline"
+      onClick={() => run(client)}
+    >
+      {label}
+    </button>
   )
 }

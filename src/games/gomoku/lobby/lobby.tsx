@@ -37,14 +37,17 @@ export function Lobby() {
           <LogOut />
         </IconButton>
       </AppHeader>
-      <div className="flex h-14 items-center justify-center">
-        {isJoining ? (
-          <JoiningNotice />
-        ) : enteringRoomId !== null ? (
-          <ReturningNotice key={enteringRoomId} />
-        ) : (
-          <ConnectionNotice />
-        )}
+      <div className="@container">
+        {/* Room for the longest notice on the way into a room, so that the page below stays put */}
+        <div className="flex min-h-14 items-center justify-center @max-lg:min-h-16 @max-xs:min-h-20">
+          {isJoining ? (
+            <JoiningNotice />
+          ) : enteringRoomId !== null ? (
+            <ReturningNotice key={enteringRoomId} />
+          ) : (
+            <ConnectionNotice />
+          )}
+        </div>
       </div>
       <main className="mx-auto w-full max-w-2xl px-4 pb-16">
         <CreateRoomForm nickname={nickname} isBlocked={isBlocked} />

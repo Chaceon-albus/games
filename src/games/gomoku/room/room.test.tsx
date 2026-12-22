@@ -8,12 +8,13 @@ import {
   player,
   playerId,
   RIVAL,
+  SYNCED,
   waitingRoom
 } from '@/test/fake-gomoku-client'
 import { setMedia, TOUCH } from '@/test/media'
 import { renderGomoku } from '@/test/render-gomoku'
 import type { RoomStateView } from '@shared/gomoku/protocol'
-import type { GomokuState } from '../client/types'
+import type { ConnectionStatus, GomokuState } from '../client/types'
 
 const MOVES = [
   { row: 7, col: 7 },
@@ -173,7 +174,7 @@ describe('retracting', () => {
   ])('offers the opponent %s', async (label, agree) => {
     const { client, user } = renderGomoku(inRoom(matchRoom(MOVES, REQUEST)))
 
-    expect(statusWith('将撤回 I9，您也可以不理会，直接落子')).toHaveTextContent('【小红】请求悔棋')
+    expect(statusWith('将撤回 I9，也可直接落子')).toHaveTextContent('【小红】请求悔棋')
     expect(actions()).toEqual(['拒绝', '同意悔棋'])
     await user.click(button(label))
     expect(client.calls).toEqual([['respondRetract', agree]])
@@ -355,6 +356,64 @@ describe('leaving', () => {
   })
 })
 
+describe('leaving a match without a connection', () => {
+  const connection = (status: ConnectionStatus) => ({
+    connection: { status, attempt: 1, retryAt: null }
+  })
+  const dialog = () => screen.queryByRole('alertdialog')
+  const ABANDON = '没有连接时无法认输。您离开后本局将作废，不计胜负。'
+
+  it.each(['waiting', 'connecting'] as const)('offers to abandon it while %s', async status => {
+    const { client, user } = renderGomoku(inRoom(matchRoom(MOVES), connection(status)))
+    await user.click(button('离开房间'))
+    expect(dialog()).toHaveAccessibleDescription(ABANDON)
+    await user.click(button('继续对局'))
+    expect(client.calls).toEqual([])
+
+    await user.click(button('离开房间'))
+    await user.click(button('离开房间'))
+    expect(client.calls).toEqual([['leaveRoom']])
+  })
+
+  it('keeps the question when the connection comes back under it', async () => {
+    const { client, user, update } = renderGomoku(inRoom(matchRoom(MOVES), connection('waiting')))
+    await user.click(button('离开房间'))
+    update({ connection: SYNCED })
+    expect(dialog()).toHaveAccessibleDescription(ABANDON)
+    await user.click(button('离开房间'))
+    expect(client.calls).toEqual([['leaveRoom']])
+  })
+
+  it('keeps the question when the connection breaks under it', async () => {
+    const { client, user, update } = renderGomoku(inRoom(matchRoom(MOVES)))
+    client.results.resign = { ok: false, code: 'NOT_CONNECTED' }
+    await user.click(button('离开房间'))
+    update(connection('waiting'))
+    await user.click(button('认输并离开'))
+    expect(client.calls).toEqual([['resign']])
+    expect(await screen.findByText('连接尚未恢复，请稍后再试')).toBeInTheDocument()
+  })
+
+  it.each(['replaced', 'outdated'] as const)('is blocked while %s', async status => {
+    for (const room of [matchRoom(MOVES), waitingRoom()]) {
+      const { client, user, update } = renderGomoku(inRoom(room, connection(status)))
+      await user.click(button('离开房间'))
+      expect(dialog()).not.toBeInTheDocument()
+      expect(client.calls).toEqual([])
+      update({ phase: 'signed-out', room: null })
+    }
+  })
+
+  it('closes the question when another page takes over the match', async () => {
+    const { user, update } = renderGomoku(inRoom(matchRoom(MOVES), connection('waiting')))
+    await user.click(button('离开房间'))
+    update(connection('replaced'))
+    expect(dialog()).not.toBeInTheDocument()
+    update({ connection: SYNCED })
+    expect(dialog()).not.toBeInTheDocument()
+  })
+})
+
 describe('a confirmation', () => {
   const REMATCH = matchRoom([], { matchId: '6fa459ea-ee8a-4ca4-894e-db77e160355e' })
   const dialog = () => screen.queryByRole('alertdialog')
@@ -394,6 +453,18 @@ describe('the keyboard focus', () => {
     focusOn('准备')
     updateRoom(matchRoom([]))
     expect(button('H8，空')).toHaveFocus()
+  })
+
+  it('places no stone when the key that started the match is still held down', async () => {
+    const { client, user } = renderGomoku(inRoom(waitingRoom({ opponent: RIVAL })))
+    vi.spyOn(client, 'setReady').mockImplementation(() => {
+      client.setRoom(matchRoom([]))
+      return Promise.resolve({ ok: true })
+    })
+    focusOn('准备')
+    await user.keyboard('{Enter>3/}')
+    expect(button('H8，空')).toHaveFocus()
+    expect(client.calls).toEqual([])
   })
 
   it('goes back to where it was on the board after an answer to a retract', async () => {

@@ -90,7 +90,8 @@
   height: 3.75rem;
   flex-direction: column;
   justify-content: center;
-  padding: 0 1rem;
+  /* In pixels: on a phone, enlarged text needs the width more than the margin does. */
+  padding: 0 16px;
   grid-area: status;
   transition: color 150ms;
 }

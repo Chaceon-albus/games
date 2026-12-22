@@ -68,6 +68,8 @@ export function BoardCells({
   }
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    // A key that is held down may have been meant for a button that is gone, with the focus here now.
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
     const from = coordOf(event.target)
     const to = from && destination(from, event)
     if (!to) return

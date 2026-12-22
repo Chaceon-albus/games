@@ -16,7 +16,7 @@ export function describePlay(room: RoomStateView, view: GameView): PlayStatus {
   if (isAskedToRetract(room, view)) {
     const move = view.lastMove ? ` ${coordName(view.lastMove)}` : '上一手'
     // Either player may ask at any time, so the one who answers is not always on turn.
-    const choice = view.isMyTurn ? '您也可以不理会，直接落子' : '是否同意？'
+    const choice = view.isMyTurn ? '也可直接落子' : '是否同意？'
     return {
       title: `【${room.retractRequesterName}】请求悔棋`,
       detail: `将撤回${move}，${choice}`,

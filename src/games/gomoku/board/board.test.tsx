@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import type { Coord, Move } from '@shared/gomoku/protocol'
@@ -71,6 +71,22 @@ describe('Board', () => {
     expect(document.body).toHaveFocus()
     await user.tab({ shift: true })
     expect(cell('I8，空')).toHaveFocus()
+  })
+
+  it('plays once however long the key is held down', async () => {
+    const { user, onChoose } = renderBoard([])
+    await user.tab()
+    await user.keyboard('{Enter>4/}')
+    expect(onChoose).toHaveBeenCalledOnce()
+    await user.keyboard('{ArrowRight>3/}')
+    expect(cell('K8，空')).toHaveFocus()
+  })
+
+  it.each(['Enter', ' '])('ignores "%s" when it was pressed before the focus came', key => {
+    renderBoard([])
+    // The browser clicks a button for a keydown whose default was not prevented.
+    expect(fireEvent.keyDown(cell('H8，空'), { key, repeat: true })).toBe(false)
+    expect(fireEvent.keyDown(cell('H8，空'), { key })).toBe(true)
   })
 
   it('jumps to the edges and stops there', async () => {

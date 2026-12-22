@@ -1,19 +1,19 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { useGomokuClient } from '../client/react'
+import { useGomokuClient, useGomokuState } from '../client/react'
+import { NoticeAction, WAITING_NOTICE } from '../connection-notice'
 import { reportFailure } from '../errors'
 
 /** This page has asked for a place in a room. Nothing is lost by calling it off. */
 export function JoiningNotice() {
   const client = useGomokuClient()
   return (
-    <p role="status" className="flex items-center gap-2 text-sm">
-      正在进入房间…
+    <EntryNotice text="正在进入房间…">
       <Button variant="ghost" onClick={() => void reportFailure(client.leaveRoom())}>
         取消
       </Button>
-    </p>
+    </EntryNotice>
   )
 }
 
@@ -26,21 +26,39 @@ export function ReturningNotice() {
   const [isOpen, setIsOpen] = useState(false)
   return (
     <>
-      <p role="status" className="flex items-center gap-2 text-sm">
-        正在返回房间…
+      <EntryNotice text="正在返回房间…">
         <Button variant="ghost" onClick={() => setIsOpen(true)}>
           离开房间
         </Button>
-      </p>
+      </EntryNotice>
       <ConfirmDialog
         open={isOpen}
         onOpenChange={setIsOpen}
         title="确定离开房间吗？"
-        description="如果对局仍在进行，您离开后本局将作废。"
+        description="如果对局仍在进行，您离开后本局将作废，不计胜负。"
         cancelLabel="继续返回"
         confirmLabel="离开房间"
         onConfirm={() => void reportFailure(client.leaveRoom())}
       />
     </>
+  )
+}
+
+/** What the player is waiting for, and what is in the way while the connection is down. */
+function EntryNotice({ text, children }: { text: string; children: ReactNode }) {
+  const isWaiting = useGomokuState(state => state.connection.status === 'waiting')
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center justify-center gap-x-2 px-2 text-center text-sm"
+    >
+      <span>{text}</span>
+      {isWaiting && <span>{WAITING_NOTICE.text}</span>}
+      {/* The buttons stay side by side when the line is too long. */}
+      <span className="flex flex-wrap justify-center">
+        {isWaiting && <NoticeAction {...WAITING_NOTICE.action} />}
+        {children}
+      </span>
+    </div>
   )
 }
