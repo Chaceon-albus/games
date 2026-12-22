@@ -821,7 +821,7 @@ describe('entering a room', () => {
       const joining = track(client.joinRoom(ROOM))
       const leaving = track(client.leaveRoom())
       await settle()
-      expect(joining.result).toEqual(failed('NOT_ROOM_MEMBER'))
+      expect(joining.result).toEqual(failed('CANCELLED'))
       expect(actions()).toEqual(['join_room'])
 
       await ack(lastFrame(), ROOM)
@@ -853,7 +853,7 @@ describe('entering a room', () => {
       expect(state()).toMatchObject({ phase: 'lobby', enteringRoomId: null })
       await serveLobby()
       expect(roomSocket.isOpen).toBe(false)
-      expect(joining.result).toEqual(failed('NOT_ROOM_MEMBER'))
+      expect(joining.result).toEqual(failed('CANCELLED'))
       expect(actions()).toEqual(['leave_room'])
       await ack(lastFrame())
       expect(leaving.result).toEqual(OK)
@@ -898,7 +898,7 @@ describe('entering a room', () => {
       server.session!.roomId = OTHER_ROOM
       server.socket.drop(4001)
       await pass(500)
-      expect(joining.result).toEqual(failed('NOT_ROOM_MEMBER'))
+      expect(joining.result).toEqual(failed('CANCELLED'))
       expect(leaving.result).toEqual(OK)
       await serveRoom(waiting({ id: OTHER_ROOM }))
       expect(state().room?.id).toBe(OTHER_ROOM)

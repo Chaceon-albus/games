@@ -39,7 +39,9 @@ export interface GomokuState {
   retractReadyAt: number | null // epoch ms, end of the local retract cooldown
 }
 
-export type ClientErrorCode = ErrorCode | 'TIMEOUT' | 'NOT_CONNECTED' | 'NETWORK_ERROR'
+// CANCELLED: leaveRoom() has called off this createRoom() or joinRoom(), nothing went wrong.
+export type ClientErrorCode =
+  ErrorCode | 'TIMEOUT' | 'NOT_CONNECTED' | 'NETWORK_ERROR' | 'CANCELLED'
 export type ActionResult = { ok: true } | { ok: false; code: ClientErrorCode }
 
 // One-shot events for sounds and toasts. Never emitted while restoring a snapshot.

@@ -368,7 +368,7 @@ class Client implements GomokuClient {
       failure: null
     }
     this.#departure = departure
-    this.#finishEntry(failure('NOT_ROOM_MEMBER'))
+    this.#finishEntry(failure('CANCELLED'))
     this.#set({ enteringRoomId: null, phase: room ? 'room' : 'lobby' })
 
     if (this.#isLive('room')) void this.#sendLeave(departure)
