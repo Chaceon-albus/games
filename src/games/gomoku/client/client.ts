@@ -51,7 +51,18 @@ export interface GomokuClientOptions {
   fetch?: typeof fetch
   createSocket?: (url: string) => WebSocket
   random?: () => number
+  page?: LoadedPage
 }
+
+/**
+ * What outlives a client. Going to the catalog and back creates a new one, but it still runs the code
+ * that the page was loaded with. Only a reload changes that, so this must never be stored.
+ */
+interface LoadedPage {
+  isOutdated: boolean
+}
+
+const THIS_PAGE: LoadedPage = { isOutdated: false }
 
 /** Has no side effects before start(). */
 export function createGomokuClient(options: GomokuClientOptions = {}): GomokuClient {
@@ -127,6 +138,7 @@ class Client implements GomokuClient {
   readonly #socketUrl: string
   readonly #connection: RealtimeConnection<AckData, ClientErrorCode>
   readonly #ownership = new TabOwnership(TAB_KEY)
+  readonly #page: LoadedPage
 
   #state = INITIAL_STATE
   readonly #listeners = new Set<() => void>()
@@ -158,6 +170,7 @@ class Client implements GomokuClient {
 
   constructor(options: GomokuClientOptions) {
     const origin = options.origin ?? location.origin
+    this.#page = options.page ?? THIS_PAGE
     this.#api = createGomokuApi({
       origin,
       fetch: options.fetch ?? ((...request) => globalThis.fetch(...request))
@@ -214,6 +227,10 @@ class Client implements GomokuClient {
         onWake: reason => this.#connection.wake(reason),
         onHide: () => this.#ownership.release()
       })
+    }
+    if (this.#page.isOutdated) {
+      this.#halt('outdated', 'PROTOCOL_MISMATCH')
+      return
     }
     this.#ownership.claim()
     this.#verifyNow()
@@ -791,8 +808,11 @@ class Client implements GomokuClient {
 
   #halt(reason: 'replaced' | 'outdated', code: ClientErrorCode): void {
     this.#halted = reason
-    // An outdated page cannot use the session, and a newer one has to be able to reconnect.
-    if (reason === 'outdated') this.#ownership.release()
+    if (reason === 'outdated') {
+      this.#page.isOutdated = true
+      // An outdated page cannot use the session, and a newer one has to be able to reconnect.
+      this.#ownership.release()
+    }
     this.#abandonCalls(code)
     this.#set({ enteringRoomId: null })
     this.#connection.stop(code)

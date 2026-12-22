@@ -54,14 +54,18 @@ afterEach(async () => {
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 const settle = () => pass(0)
 
-/** Without jitter, so the delays are exactly 500 ms, 1 s, 2 s and so on. */
-function setup(session: FakeSession | null = null) {
+/**
+ * Without jitter, so the delays are exactly 500 ms, 1 s, 2 s and so on. Every client is in a tab of its
+ * own, unless it gets the page of another one.
+ */
+function setup(session: FakeSession | null = null, page = { isOutdated: false }) {
   server.session = session
   const client = createGomokuClient({
     origin: 'https://games.test',
     fetch: server.fetch,
     createSocket: server.createSocket,
-    random: () => 1
+    random: () => 1,
+    page
   })
   const events: GomokuEvent[] = []
   client.onEvent(event => events.push(event))
@@ -1427,6 +1431,67 @@ describe('losing the connection in a room', () => {
   })
 })
 
+// Whoever goes to the catalog and back gets another client in the same page.
+describe.each([
+  [
+    'a 4005',
+    async (page: { isOutdated: boolean }) => {
+      const { client } = setup({ ...MING, roomId: null }, page)
+      client.start()
+      await serveLobby()
+      server.socket.drop(4005)
+      return client
+    }
+  ],
+  [
+    'a refused registration',
+    async (page: { isOutdated: boolean }) => {
+      const { client } = setup(null, page)
+      client.start()
+      await settle()
+      server.answers.set('register', () => errorResponse(400, 'PROTOCOL_MISMATCH'))
+      await client.register('小明')
+      server.answers.clear()
+      return client
+    }
+  ]
+])('a page that knows from %s that it is outdated', (_, findOut) => {
+  it.each([
+    ['of another tab', 'other-tab'],
+    ['that nobody has', null]
+  ])('leaves the session %s alone', async (_, claim) => {
+    const page = { isOutdated: false }
+    const former = await findOut(page)
+    former.dispose()
+    if (claim) useOtherTab()
+    const openedBefore = server.sockets.length
+    server.calls.length = 0
+
+    const { client, state } = setup({ ...HONG, roomId: ROOM }, page)
+    client.start()
+    const outdated = { phase: 'starting', player: null, connection: { status: 'outdated' } }
+    expect(state()).toMatchObject(outdated)
+    expect(await client.register('小明')).toEqual(failed('PROTOCOL_MISMATCH'))
+    expect(await client.signOut()).toEqual(failed('PROTOCOL_MISMATCH'))
+    client.resume()
+    goOffline()
+    comeOnline()
+    becomeVisible()
+    await pass(60_000)
+    expect(server.calls).toEqual([])
+    expect(server.sockets).toHaveLength(openedBefore)
+    expect(state()).toMatchObject(outdated)
+    client.dispose()
+    expect(localStorage.getItem(TAB_KEY)).toBe(claim)
+  })
+
+  it('does not stop another page', async () => {
+    await findOut({ isOutdated: false })
+    const { state } = await inRoom()
+    expect(state().connection.status).toBe('synced')
+  })
+})
+
 describe('frames from the server', () => {
   it('ignores an older snapshot of the same connection', async () => {
     const { state, events } = await inRoom()
@@ -1557,6 +1622,22 @@ describe('several tabs', () => {
     expect(server.calls).toEqual(['verify', `ticket ${ROOM}`])
     expect(state().connection.status).toBe('synced')
     expect(owner()).not.toBe('other-tab')
+  })
+
+  it('is in charge again when the player comes back to the game after a 4002', async () => {
+    const page = { isOutdated: false }
+    const session = { ...MING, roomId: ROOM }
+    const former = setup(session, page)
+    former.client.start()
+    await serveRoom(playing())
+    useOtherTab()
+    server.socket.drop(4002)
+    former.client.dispose()
+
+    const { client, state } = setup(session, page)
+    client.start()
+    await serveRoom(playing())
+    expect(state()).toMatchObject({ phase: 'room', connection: { status: 'synced' } })
   })
 
   it('stops after 4002 until the player asks', async () => {

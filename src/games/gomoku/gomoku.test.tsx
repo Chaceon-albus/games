@@ -40,7 +40,8 @@ const signedIn = (roomId: string | null): FakeSession => ({ playerId, nickname, 
 
 async function openPage(session: FakeSession | null) {
   server.session = session
-  const client = createGomokuClient({ fetch: server.fetch, createSocket: server.createSocket })
+  const { fetch, createSocket } = server
+  const client = createGomokuClient({ fetch, createSocket, page: { isOutdated: false } })
   render(
     <MemoryRouter>
       <GomokuClientProvider client={client}>

@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { errorResponse, FakeServer } from '@/games/gomoku/client/fake-server'
 import type { loadGomokuPage } from '@/games/gomoku/load'
 import { routes } from './routes'
 
@@ -30,6 +31,8 @@ describe('routes', () => {
     loader.load = null
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    // The game remembers for as long as the page is loaded that it is outdated.
+    vi.resetModules()
   })
 
   it.each([
@@ -68,6 +71,25 @@ describe('routes', () => {
     open('/gomoku')
     expect(await heading('页面无法显示')).toBeInTheDocument()
     expect(screen.queryByText(/Broken/)).not.toBeInTheDocument()
+  })
+
+  it('keeps an outdated game from starting over on the way through the catalog', async () => {
+    const server = new FakeServer()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(server.fetch)
+    server.answers.set('register', () => errorResponse(400, 'PROTOCOL_MISMATCH'))
+    const notice = () => screen.findByText('游戏已更新，刷新后即可继续')
+
+    const user = open('/gomoku')
+    await user.click(await screen.findByRole('button', { name: '进入游戏' }))
+    expect(await notice()).toBeInTheDocument()
+
+    await user.click(screen.getByRole('link', { name: 'Crystal Games 首页' }))
+    expect(await heading('Crystal Games')).toBeInTheDocument()
+    server.calls.length = 0
+    await user.click(screen.getByRole('link', { name: /五子棋/ }))
+    expect(await notice()).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '进入游戏' })).not.toBeInTheDocument()
+    expect(server.calls).toEqual([])
   })
 
   it('keeps quiet when loading the game ahead of the click fails', async () => {
