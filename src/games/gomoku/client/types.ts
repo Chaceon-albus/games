@@ -1,0 +1,82 @@
+import type {
+  ChatMessage,
+  ClientAction,
+  Coord,
+  ErrorCode,
+  LobbyRoom,
+  RoomConfig,
+  RoomStateView,
+  StoneColor
+} from '@shared/gomoku/protocol'
+import type { MatchResult } from './view'
+
+export type Phase = 'starting' | 'signed-out' | 'lobby' | 'room'
+
+export type ConnectionStatus =
+  | 'idle' // signed out or disposed
+  | 'connecting' // ticket, socket, authentication or first snapshot under way
+  | 'synced' // live, actions allowed
+  | 'waiting' // dropped, next attempt at retryAt
+  | 'replaced' // another page took over, stopped until resume()
+  | 'outdated' // protocol mismatch, stopped until the page reloads
+
+export interface ConnectionState {
+  status: ConnectionStatus
+  attempt: number // consecutive failed attempts, 0 while healthy
+  retryAt: number | null // epoch ms
+}
+
+export interface GomokuState {
+  phase: Phase
+  connection: ConnectionState
+  player: { playerId: string; nickname: string } | null
+  rooms: LobbyRoom[] | null // null until the first list arrives
+  enteringRoomId: string | null // the lobby stays on screen until the room's first snapshot
+  room: RoomStateView | null // last snapshot, kept on screen while reconnecting
+  chat: ChatMessage[] // capped at 200
+  pendingMove: Coord | null // optimistic stone, not yet confirmed
+  pendingActions: ReadonlySet<ClientAction>
+  retractReadyAt: number | null // epoch ms, end of the local retract cooldown
+}
+
+export type ClientErrorCode = ErrorCode | 'TIMEOUT' | 'NOT_CONNECTED' | 'NETWORK_ERROR'
+export type ActionResult = { ok: true } | { ok: false; code: ClientErrorCode }
+
+// One-shot events for sounds and toasts. Never emitted while restoring a snapshot.
+export type GomokuEvent =
+  | { type: 'stone_placed'; bySelf: boolean }
+  | { type: 'match_started'; selfColor: StoneColor | null }
+  | { type: 'match_ended'; result: MatchResult }
+  | { type: 'match_voided' } // a seated player left or timed out, the board was cleared without a result
+  | { type: 'retract_requested'; requesterName: string } // the opponent is asking this player
+  | { type: 'retract_answered'; agreed: boolean } // answer to this player's own request
+  | { type: 'seat_taken'; color: StoneColor } // this spectator became a player
+  | { type: 'became_host' }
+  | { type: 'room_lost'; code: ClientErrorCode | null } // sent back to the lobby without asking to leave
+  | { type: 'signed_out' } // the session ended without the player asking for it
+
+export interface GomokuClient {
+  getState(): GomokuState
+  subscribe(listener: () => void): () => void
+  onEvent(listener: (event: GomokuEvent) => void): () => void
+  start(): void // idempotent, survives React StrictMode's mount, unmount, mount
+  dispose(): void
+  resume(): void // reconnect now; after 'replaced' this takes the session back
+
+  register(nickname: string): Promise<ActionResult>
+  signOut(): Promise<ActionResult> // stays signed in when the server could not be reached
+
+  createRoom(name: string, config?: Partial<RoomConfig>): Promise<ActionResult>
+  joinRoom(roomId: string): Promise<ActionResult>
+  leaveRoom(): Promise<ActionResult> // also cancels a join that is still in progress
+  refreshRooms(): Promise<ActionResult>
+
+  setReady(ready: boolean): Promise<ActionResult>
+  placeStone(coord: Coord): Promise<ActionResult>
+  requestRetract(): Promise<ActionResult>
+  respondRetract(agree: boolean): Promise<ActionResult>
+  resign(): Promise<ActionResult>
+  configureRoom(changes: Partial<RoomConfig>): Promise<ActionResult>
+  claimSeat(): Promise<ActionResult>
+  sendChat(text: string): Promise<ActionResult>
+}

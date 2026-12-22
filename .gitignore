@@ -27,6 +27,18 @@ go.work.sum
 # env file
 .env
 
+# Local secrets. The committed .env.<mode> files only name a Cloudflare environment.
+.env.local
+.env.*.local
+.dev.vars*
+
+# Node and Cloudflare Workers
+node_modules/
+dist/
+.wrangler/
+worker-configuration.d.ts
+*.tsbuildinfo
+
 # Editor/IDE
 # .idea/
 # .vscode/

@@ -1,0 +1,12 @@
+# Prettier also skips everything in .gitignore.
+
+# The application being replaced, with its own configuration
+backend/
+frontend/
+deployment/
+docker-compose.yml
+
+# Not written in this style
+README.md
+REFACTOR_PLAN.md
+pnpm-lock.yaml

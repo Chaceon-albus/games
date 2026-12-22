@@ -1,0 +1,13 @@
+{
+  // The shadcn CLI resolves aliases from this file, so it has to inherit the paths although it
+  // compiles nothing itself.
+  "extends": "./tsconfig.base.json",
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.client.json" },
+    { "path": "./tsconfig.worker.json" },
+    { "path": "./tsconfig.node.json" },
+    { "path": "./tsconfig.client-test.json" },
+    { "path": "./tsconfig.worker-test.json" }
+  ]
+}

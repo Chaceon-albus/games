@@ -1,0 +1,78 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+
+  // The top level is local development only. Its name differs from both deployed Workers, so a
+  // deployment that selected no environment by mistake cannot replace either of them.
+  "name": "crystal-games-dev",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-12-10",
+  "observability": { "enabled": true },
+
+  "assets": {
+    "binding": "ASSETS",
+    // The Worker serves the page shell itself, for page navigations only. See worker/index.ts.
+    "not_found_handling": "none",
+    "run_worker_first": ["/api/*", "/ws/*"]
+  },
+
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GomokuLobby", "GomokuRoom"] }],
+
+  // Bindings and vars are not inherited, so every environment repeats them. Rate limit namespace
+  // ids are unique across the whole Cloudflare account.
+  //
+  // The empty list of secrets keeps a local .env file, which the Docker deployment reads, out of the
+  // Worker's bindings and generated types.
+  "vars": { "ENVIRONMENT": "development" },
+  "secrets": { "required": [] },
+  "durable_objects": {
+    "bindings": [
+      { "name": "GOMOKU_LOBBY", "class_name": "GomokuLobby" },
+      { "name": "GOMOKU_ROOM", "class_name": "GomokuRoom" }
+    ]
+  },
+  "ratelimits": [
+    { "name": "API_LIMITER", "namespace_id": "71001", "simple": { "limit": 6000, "period": 60 } },
+    { "name": "SOCKET_LIMITER", "namespace_id": "71002", "simple": { "limit": 3000, "period": 60 } }
+  ],
+
+  "env": {
+    "preview": {
+      "name": "crystal-games-preview",
+      "vars": { "ENVIRONMENT": "preview" },
+      "secrets": { "required": [] },
+      "durable_objects": {
+        "bindings": [
+          { "name": "GOMOKU_LOBBY", "class_name": "GomokuLobby" },
+          { "name": "GOMOKU_ROOM", "class_name": "GomokuRoom" }
+        ]
+      },
+      "ratelimits": [
+        { "name": "API_LIMITER", "namespace_id": "72001", "simple": { "limit": 60, "period": 60 } },
+        {
+          "name": "SOCKET_LIMITER",
+          "namespace_id": "72002",
+          "simple": { "limit": 30, "period": 60 }
+        }
+      ]
+    },
+    "production": {
+      "name": "crystal-games",
+      "vars": { "ENVIRONMENT": "production" },
+      "secrets": { "required": [] },
+      "durable_objects": {
+        "bindings": [
+          { "name": "GOMOKU_LOBBY", "class_name": "GomokuLobby" },
+          { "name": "GOMOKU_ROOM", "class_name": "GomokuRoom" }
+        ]
+      },
+      "ratelimits": [
+        { "name": "API_LIMITER", "namespace_id": "73001", "simple": { "limit": 60, "period": 60 } },
+        {
+          "name": "SOCKET_LIMITER",
+          "namespace_id": "73002",
+          "simple": { "limit": 30, "period": 60 }
+        }
+      ]
+    }
+  }
+}

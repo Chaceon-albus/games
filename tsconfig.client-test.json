@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.client.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/client-test.tsbuildinfo",
+    "types": ["vite/client", "node", "@testing-library/jest-dom/vitest"]
+  },
+  "include": ["src/test", "src/**/*.test.ts", "src/**/*.test.tsx", "shared/**/*.test.ts"],
+  "exclude": []
+}
