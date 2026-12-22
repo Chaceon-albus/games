@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   type FakeGomokuClient,
@@ -10,8 +10,10 @@ import {
   RIVAL,
   waitingRoom
 } from '@/test/fake-gomoku-client'
+import { setMedia, TOUCH } from '@/test/media'
 import { renderGomoku } from '@/test/render-gomoku'
 import type { RoomStateView } from '@shared/gomoku/protocol'
+import type { GomokuState } from '../client/types'
 
 const MOVES = [
   { row: 7, col: 7 },
@@ -183,6 +185,24 @@ describe('retracting', () => {
     expect(client.calls).toEqual([['placeStone', { row: 14, col: 0 }]])
   })
 
+  it('does not tell a player who is off turn to place a stone', async () => {
+    setMedia(TOUCH)
+    const { client, user } = renderGomoku(inRoom(matchRoom(MOVES.slice(0, 1), REQUEST)))
+    expect(statusWith('将撤回 H8，是否同意？')).toHaveTextContent('【小红】请求悔棋')
+    await user.click(button('落子'))
+    expect(client.calls).toEqual([])
+  })
+
+  it('keeps the button that confirms a stone next to the answers', async () => {
+    setMedia(TOUCH)
+    const { client, user, updateRoom } = renderGomoku(inRoom(matchRoom(MOVES)))
+    await user.click(button('A1，空'))
+    updateRoom(REQUEST)
+    expect(actions()).toEqual(['落子 A1', '拒绝', '同意悔棋'])
+    await user.click(button('落子 A1'))
+    expect(client.calls).toEqual([['placeStone', { row: 14, col: 0 }]])
+  })
+
   it('only informs spectators', () => {
     renderGomoku(inRoom(watching(matchRoom(MOVES, REQUEST))))
     expect(screen.getByText('【小红】请求悔棋')).toBeInTheDocument()
@@ -317,6 +337,127 @@ describe('leaving', () => {
     await user.click(button('认输并离开'))
     expect(await screen.findByText('局面已经变化，请重新操作')).toBeInTheDocument()
     expect(client.calls).toEqual([])
+  })
+
+  it.each<[string, Partial<GomokuState>]>([
+    ['on the way to', { phase: 'lobby', room: null, enteringRoomId: '654321' }],
+    ['in', { room: waitingRoom({ id: '654321' }) }]
+  ])('keeps a late answer away from a player who is %s another room', async (_, elsewhere) => {
+    const { client, user } = renderGomoku(inRoom(matchRoom(MOVES)))
+    vi.spyOn(client, 'resign').mockImplementation(() => {
+      client.set(elsewhere)
+      return Promise.resolve({ ok: false, code: 'TIMEOUT' })
+    })
+
+    await user.click(button('离开房间'))
+    await user.click(button('认输并离开'))
+    expect(client.calls).toEqual([])
+  })
+})
+
+describe('a confirmation', () => {
+  const REMATCH = matchRoom([], { matchId: '6fa459ea-ee8a-4ca4-894e-db77e160355e' })
+  const dialog = () => screen.queryByRole('alertdialog')
+
+  it.each(['离开房间', '认输'])('for %s does not outlive its match', async opener => {
+    const { user, updateRoom } = renderGomoku(inRoom(matchRoom(MOVES)))
+    await user.click(button(opener))
+    expect(dialog()).toBeInTheDocument()
+
+    updateRoom(finished())
+    expect(dialog()).not.toBeInTheDocument()
+    updateRoom(REMATCH)
+    expect(dialog()).not.toBeInTheDocument()
+  })
+
+  it.each(['离开房间', '认输'])('for %s does not pass to the next match', async opener => {
+    const { user, updateRoom } = renderGomoku(inRoom(matchRoom(MOVES)))
+    await user.click(button(opener))
+    updateRoom(REMATCH)
+    expect(dialog()).not.toBeInTheDocument()
+  })
+
+  it('stays open while the match goes on around it', async () => {
+    const { client, user, updateRoom } = renderGomoku(inRoom(matchRoom(MOVES)))
+    await user.click(button('认输'))
+    updateRoom({ retractPending: true, retractRequesterName: '小红' })
+    await user.click(button('确认认输'))
+    expect(client.calls).toEqual([['resign']])
+  })
+})
+
+describe('the keyboard focus', () => {
+  const focusOn = (name: string | RegExp) => act(() => button(name).focus())
+
+  it('goes to the board when a match starts', () => {
+    const { updateRoom } = renderGomoku(inRoom(waitingRoom({ opponent: RIVAL })))
+    focusOn('准备')
+    updateRoom(matchRoom([]))
+    expect(button('H8，空')).toHaveFocus()
+  })
+
+  it('goes back to where it was on the board after an answer to a retract', async () => {
+    const { user, updateRoom } = renderGomoku(
+      inRoom(matchRoom(MOVES, { retractPending: true, retractRequesterName: '小红' }))
+    )
+    focusOn('H8，黑子')
+    await user.keyboard('{ArrowDown}')
+    focusOn('拒绝')
+    updateRoom({ retractPending: false })
+    expect(button('H7，空')).toHaveFocus()
+  })
+
+  it('goes to the first button outside a match', () => {
+    const { updateRoom } = renderGomoku(inRoom(watching(waitingRoom())))
+    focusOn('加入对局')
+    updateRoom({ opponent: ME, spectators: [], self: { playerId: ME.id, role: 'opponent' } })
+    expect(button('准备')).toHaveFocus()
+  })
+
+  it('goes to the board when no button is left', () => {
+    const { updateRoom } = renderGomoku(inRoom(watching(waitingRoom())))
+    focusOn('加入对局')
+    updateRoom({ opponent: RIVAL })
+    expect(button('H8，空')).toHaveFocus()
+  })
+
+  it('moves on in a window that is in the background as well', () => {
+    const { updateRoom } = renderGomoku(inRoom(waitingRoom({ opponent: RIVAL })))
+    focusOn('准备')
+    // The element keeps its place while the window loses the focus.
+    act(() => {
+      button('准备').dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    })
+    updateRoom(matchRoom([]))
+    expect(button('H8，空')).toHaveFocus()
+  })
+
+  it('stays where the player has put it', () => {
+    const { updateRoom } = renderGomoku(inRoom(waitingRoom({ opponent: RIVAL })))
+    updateRoom(matchRoom(MOVES))
+    expect(document.body).toHaveFocus()
+
+    focusOn('认输')
+    focusOn('设置')
+    updateRoom(finished())
+    expect(button('设置')).toHaveFocus()
+  })
+
+  it.each(['离开房间', '认输'])('returns to %s from its dialog', async opener => {
+    const { user } = renderGomoku(inRoom(matchRoom(MOVES)))
+    focusOn(opener)
+    await user.keyboard('{Enter}')
+    expect(button('继续对局')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(button(opener)).toHaveFocus())
+  })
+
+  it('moves on from a dialog whose button is gone', async () => {
+    const { user, updateRoom } = renderGomoku(inRoom(matchRoom(MOVES)))
+    focusOn('认输')
+    await user.keyboard('{Enter}')
+    updateRoom(finished())
+    await waitFor(() => expect(button('再来一局')).toHaveFocus())
   })
 })
 

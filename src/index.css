@@ -28,6 +28,8 @@
   --destructive: oklch(0.49 0.115 32);
   --border: oklch(0.855 0.014 88);
   --input: oklch(0.6 0.016 85);
+  /* Outlined buttons. Their label names them, the outline only has to look like a button. */
+  --button-border: oklch(0.805 0.015 87);
   --ring: oklch(0.45 0.05 170);
 
   /* Filled buttons. The dark theme keeps them deep, a large bright area would draw the eye. */
@@ -79,6 +81,7 @@
   --destructive: oklch(0.7 0.095 35);
   --border: oklch(0.345 0.009 75);
   --input: oklch(0.56 0.012 80);
+  --button-border: oklch(0.44 0.011 77);
   --ring: oklch(0.72 0.055 168);
 
   --action: oklch(0.46 0.048 168);
@@ -135,6 +138,7 @@
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-button-border: var(--button-border);
   --color-ring: var(--ring);
   --color-action: var(--action);
   --color-action-danger: var(--action-danger);

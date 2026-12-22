@@ -1,5 +1,5 @@
 import { act, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   chatMessage,
   inRoom,
@@ -12,6 +12,7 @@ import {
 import { setMedia, WIDE_SCREEN } from '@/test/media'
 import { renderGomoku } from '@/test/render-gomoku'
 import type { RoomStateView } from '@shared/gomoku/protocol'
+import type { ActionResult } from '../client/types'
 
 const field = () => screen.getByRole('textbox', { name: '聊天消息' })
 const send = () => screen.getByRole('button', { name: '发送' })
@@ -64,6 +65,36 @@ describe('chat beside the board', () => {
     await user.type(field(), '你好{Enter}')
     expect(await screen.findByText('操作太频繁，请稍后再试')).toBeInTheDocument()
     expect(field()).toHaveValue('你好')
+  })
+
+  it('counts characters as the server does', async () => {
+    const { client, user } = renderWide(room)
+    const message = '😀'.repeat(100)
+    await user.click(field())
+    await user.paste(message)
+    expect(field()).toHaveValue(message)
+    expect(screen.getByText('100/100')).toBeInTheDocument()
+    await user.click(send())
+    expect(client.calls).toEqual([['sendChat', message]])
+  })
+
+  it('keeps a message that is too long, but does not send it', async () => {
+    const { client, user } = renderWide(room)
+    await user.click(field())
+    await user.paste('好'.repeat(79))
+    expect(screen.queryByText(/\/100$/)).not.toBeInTheDocument()
+
+    await user.paste('好'.repeat(22))
+    expect(field()).toHaveValue('好'.repeat(101))
+    expect(field()).toBeInvalid()
+    expect(field()).toHaveAccessibleDescription('101/100')
+    expect(screen.getByText('消息最多 100 个字').closest('[role=status]')).toBeInTheDocument()
+    expect(send()).toHaveAttribute('aria-disabled', 'true')
+    await user.keyboard('{Enter}')
+    expect(client.calls).toEqual([])
+
+    await user.keyboard('{Backspace}{Enter}')
+    expect(client.calls).toEqual([['sendChat', '好'.repeat(100)]])
   })
 
   it('lets a player write but not send while the connection is down', async () => {
@@ -132,6 +163,21 @@ describe('chat on a small screen', () => {
     await user.click(screen.getByRole('button', { name: '收起聊天' }))
     await user.click(chatBar())
     expect(field()).toHaveValue('写到一半')
+  })
+
+  it('is empty again once a message has been sent, also if it was closed in between', async () => {
+    const { client, user } = renderGomoku(inRoom(room))
+    const answer = Promise.withResolvers<ActionResult>()
+    vi.spyOn(client, 'sendChat').mockReturnValue(answer.promise)
+
+    await user.click(chatBar())
+    await user.type(field(), '你好{Enter}')
+    await user.click(screen.getByRole('button', { name: '收起聊天' }))
+    await user.click(chatBar())
+    expect(field()).toHaveValue('你好')
+
+    await act(async () => answer.resolve({ ok: true }))
+    expect(field()).toHaveValue('')
   })
 
   it('keeps the state of play in view', async () => {

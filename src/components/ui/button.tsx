@@ -8,7 +8,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         primary: 'bg-action text-action-foreground not-aria-disabled:hover:bg-action/90',
-        outline: 'border bg-card not-aria-disabled:hover:bg-accent',
+        outline: 'border border-button-border bg-card not-aria-disabled:hover:bg-accent',
         ghost: 'not-aria-disabled:hover:bg-accent aria-expanded:bg-accent',
         danger:
           'bg-action-danger text-action-foreground not-aria-disabled:hover:bg-action-danger/90'

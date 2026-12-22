@@ -1,5 +1,5 @@
 import type { PlayerView } from '@shared/gomoku/protocol'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { useGomokuState } from '../client/react'
 import { Spectators } from '../room/spectators'
 import { ChatComposer } from './chat-composer'
@@ -19,13 +19,14 @@ export function RoomChat({ selfId, spectators, playTitle, isInline }: RoomChatPr
   const messages = useGomokuState(state => state.chat)
   const [isOpen, setIsOpen] = useState(false)
   const unreadCount = useUnreadCount(messages, selfId, isInline || isOpen)
-  const draftRef = useRef('')
+  // Kept here, because the sheet can close and open again before the server has answered.
+  const [draft, setDraft] = useState('')
 
   const content = (
     <>
       <Spectators spectators={spectators} selfId={selfId} />
       <ChatLog messages={messages} selfId={selfId} />
-      <ChatComposer draftRef={draftRef} />
+      <ChatComposer draft={draft} setDraft={setDraft} />
     </>
   )
 

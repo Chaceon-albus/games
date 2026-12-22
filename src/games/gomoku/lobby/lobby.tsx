@@ -7,20 +7,20 @@ import { useGomokuClient, useGomokuState } from '../client/react'
 import { ConnectionNotice } from '../connection-notice'
 import { reportFailure } from '../errors'
 import { CreateRoomForm } from './create-room-form'
+import { JoiningNotice, ReturningNotice } from './entry-notice'
 import { RoomList } from './room-list'
 
 export function Lobby() {
   const client = useGomokuClient()
   const nickname = useGomokuState(state => state.player?.nickname ?? '')
-  const isSynced = useGomokuState(state => state.connection.status === 'synced')
-  // From the click until the first snapshot of the room
-  const isEntering = useGomokuState(
-    ({ enteringRoomId, pendingActions }) =>
-      enteringRoomId !== null ||
-      pendingActions.has('create_room') ||
-      pendingActions.has('join_room')
+  const status = useGomokuState(state => state.connection.status)
+  // Both last until the first snapshot of the room.
+  const isJoining = useGomokuState(
+    ({ pendingActions }) => pendingActions.has('create_room') || pendingActions.has('join_room')
   )
-  const isBlocked = !isSynced || isEntering
+  const enteringRoomId = useGomokuState(state => state.enteringRoomId)
+  const isEntering = isJoining || enteringRoomId !== null
+  const isBlocked = status !== 'synced' || isEntering
 
   return (
     <div className="flex min-h-svh flex-col">
@@ -30,32 +30,27 @@ export function Lobby() {
         </span>
         <IconButton
           label="退出登录"
-          blocked={isEntering}
+          // The page that has taken over may have signed in somebody else.
+          blocked={isEntering || status === 'replaced'}
           onClick={() => void reportFailure(client.signOut())}
         >
           <LogOut />
         </IconButton>
       </AppHeader>
       <div className="flex h-14 items-center justify-center">
-        {isEntering ? <EnteringNotice /> : <ConnectionNotice />}
+        {isJoining ? (
+          <JoiningNotice />
+        ) : enteringRoomId !== null ? (
+          <ReturningNotice key={enteringRoomId} />
+        ) : (
+          <ConnectionNotice />
+        )}
       </div>
       <main className="mx-auto w-full max-w-2xl px-4 pb-16">
         <CreateRoomForm nickname={nickname} isBlocked={isBlocked} />
         <Rooms isBlocked={isBlocked} />
       </main>
     </div>
-  )
-}
-
-function EnteringNotice() {
-  const client = useGomokuClient()
-  return (
-    <p role="status" className="flex items-center gap-2 text-sm">
-      正在进入房间…
-      <Button variant="ghost" onClick={() => void reportFailure(client.leaveRoom())}>
-        取消
-      </Button>
-    </p>
   )
 }
 

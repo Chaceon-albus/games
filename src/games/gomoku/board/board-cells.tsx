@@ -3,11 +3,11 @@ import type { Coord, StoneColor } from '@shared/gomoku/protocol'
 import {
   memo,
   useId,
-  useRef,
   useState,
   type FocusEvent,
   type KeyboardEvent,
-  type MouseEvent
+  type MouseEvent,
+  type Ref
 } from 'react'
 import { coordName, isSameCoord, STONE_NAMES } from './coordinates'
 
@@ -15,7 +15,13 @@ const LAST = BOARD_SIZE - 1
 const CENTRE: Coord = { row: LAST / 2, col: LAST / 2 }
 const INDEXES = Array.from({ length: BOARD_SIZE }, (_, index) => index)
 
+/** Takes the keyboard to where it last was on the board. */
+export function focusCurrentCell(grid: HTMLElement | null): void {
+  grid?.querySelector<HTMLElement>('[data-cell][tabindex="0"]')?.focus()
+}
+
 interface BoardCellsProps {
+  gridRef?: Ref<HTMLDivElement>
   board: (StoneColor | null)[][]
   lastMove: Coord | null
   winningLine: Coord[]
@@ -28,6 +34,7 @@ interface BoardCellsProps {
 
 /** The transparent grid that takes pointer, keyboard and screen reader input. */
 export function BoardCells({
+  gridRef,
   board,
   lastMove,
   winningLine,
@@ -38,7 +45,6 @@ export function BoardCells({
 }: BoardCellsProps) {
   // Only one cell is in the tab order, the arrow keys move from there.
   const [tabStop, setTabStop] = useState(CENTRE)
-  const gridRef = useRef<HTMLDivElement>(null)
   const hintId = useId()
 
   const labelOf = (coord: Coord) => {
@@ -66,7 +72,7 @@ export function BoardCells({
     const to = from && destination(from, event)
     if (!to) return
     event.preventDefault()
-    gridRef.current?.querySelector<HTMLElement>(`[data-cell="${to.row} ${to.col}"]`)?.focus()
+    event.currentTarget.querySelector<HTMLElement>(`[data-cell="${to.row} ${to.col}"]`)?.focus()
   }
 
   return (

@@ -1,5 +1,5 @@
 import type { RoomStateView } from '@shared/gomoku/protocol'
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { ThemeMenu } from '@/components/theme-menu'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
@@ -12,7 +12,7 @@ import { ConnectionNotice } from '../connection-notice'
 import { CopyRoomNumber } from './copy-room-number'
 import { LeaveButton } from './leave-button'
 import { PlayActions } from './play-actions'
-import { describePlay, type PlayStatus } from './play-status'
+import { describePlay, ownMatchId, type PlayStatus } from './play-status'
 import { PlayerSeats } from './player-seats'
 import { RoomSettings } from './room-settings'
 import { useTurnTitle } from './use-turn-title'
@@ -23,7 +23,8 @@ const HAS_SIDE_PANEL = '(min-width: 64rem) and (min-height: 37.51rem)'
 
 export function Room({ room }: { room: RoomStateView }) {
   const view = useMemo(() => deriveGameView(room), [room])
-  const placement = useStonePlacement(view, `${room.matchId} ${room.history.length}`)
+  const placement = useStonePlacement(room, view)
+  const gridRef = useRef<HTMLDivElement>(null)
   const hasSidePanel = useMediaQuery(HAS_SIDE_PANEL)
   const status = describePlay(room, view)
   // Without a connection nobody can act, so nothing should call for this player either.
@@ -34,15 +35,13 @@ export function Room({ room }: { room: RoomStateView }) {
   return (
     <div className="room">
       <div className="room-layout">
-        <RoomHeader
-          room={room}
-          isInMatch={view.stage === 'playing' && view.selfRole !== 'spectator'}
-        />
+        <RoomHeader room={room} matchId={ownMatchId(room, view)} />
         <main className="room-main">
           <ConnectionNotice className="room-notice" />
           <PlayerSeats view={view} />
           <PlayStatusLine status={status} isActive={needsPlayer} />
           <Board
+            gridRef={gridRef}
             board={view.board}
             moves={room.history}
             winningLine={room.winningLine}
@@ -51,7 +50,7 @@ export function Room({ room }: { room: RoomStateView }) {
             playColor={placement.playColor}
             onChoose={placement.choose}
           />
-          <PlayActions room={room} view={view} placement={placement} />
+          <PlayActions room={room} view={view} placement={placement} gridRef={gridRef} />
           <RoomChat
             selfId={room.self.playerId}
             spectators={room.spectators}
@@ -64,10 +63,10 @@ export function Room({ room }: { room: RoomStateView }) {
   )
 }
 
-function RoomHeader({ room, isInMatch }: { room: RoomStateView; isInMatch: boolean }) {
+function RoomHeader({ room, matchId }: { room: RoomStateView; matchId: string | null }) {
   return (
     <header className="room-header">
-      <LeaveButton isInMatch={isInMatch} />
+      <LeaveButton roomId={room.id} matchId={matchId} />
       <h1 className="truncate text-base font-semibold" title={room.name}>
         {room.name}
       </h1>

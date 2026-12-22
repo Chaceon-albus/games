@@ -14,6 +14,7 @@ export function Gomoku() {
     <>
       <Screen />
       <Toaster
+        containerAriaLabel="通知"
         // Above the board on every screen size, never on it
         position="top-center"
         offset={8}

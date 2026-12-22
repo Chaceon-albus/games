@@ -96,7 +96,10 @@ describe('Lobby', () => {
   })
 
   it('waits while a room is being entered, which can be cancelled', async () => {
-    const { client, user } = renderLobby([room('100001')], { enteringRoomId: '100001' })
+    const { client, user } = renderLobby([room('100001')], {
+      enteringRoomId: '100001',
+      pendingActions: new Set(['join_room'])
+    })
     await user.click(button('加入 房间 100001'))
     await user.click(button('创建房间'))
     expect(client.calls).toEqual([])
@@ -106,18 +109,18 @@ describe('Lobby', () => {
   })
 
   it.each([
-    ['joining', 'joinRoom', '加入 房间 100001'],
-    ['creating', 'createRoom', '创建房间']
+    ['joining', 'joinRoom', 'join_room', '加入 房间 100001'],
+    ['creating', 'createRoom', 'create_room', '创建房间']
   ] as const)('does not report %s a room as failed when the player cancels it', async (...row) => {
-    const [, action, label] = row
+    const [, action, request, label] = row
     const { client, user } = renderLobby([room('100001')])
     const entry = Promise.withResolvers<ActionResult>()
     vi.spyOn(client, action).mockImplementation(() => {
-      client.set({ enteringRoomId: '100001' })
+      client.set({ enteringRoomId: '100001', pendingActions: new Set([request]) })
       return entry.promise
     })
     vi.spyOn(client, 'leaveRoom').mockImplementation(() => {
-      client.set({ enteringRoomId: null })
+      client.set({ enteringRoomId: null, pendingActions: new Set() })
       entry.resolve({ ok: false, code: 'CANCELLED' })
       return Promise.resolve({ ok: true })
     })
@@ -129,8 +132,36 @@ describe('Lobby', () => {
     // Toasts appear with a delay. Once a later one is there, an earlier one would be too.
     await user.click(button('刷新列表'))
     await screen.findByText('已刷新，共 1 个房间')
-    const notices = screen.getByRole('region', { name: /^Notifications/ })
+    const notices = screen.getByRole('region', { name: /^通知/ })
     expect(within(notices).getAllByRole('listitem')).toHaveLength(1)
+  })
+
+  describe('on the way back to a room', () => {
+    const returning = () => renderLobby([room('100001')], { enteringRoomId: '100001' })
+
+    it('asks before it gives up the place, since a match may be running', async () => {
+      const { client, user } = returning()
+      expect(screen.getByRole('status', { name: '' })).toHaveTextContent('正在返回房间…')
+      expect(screen.queryByRole('button', { name: '取消' })).not.toBeInTheDocument()
+
+      await user.click(button('离开房间'))
+      expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(
+        '如果对局仍在进行，您离开后本局将作废。'
+      )
+      await user.click(button('继续返回'))
+      expect(client.calls).toEqual([])
+
+      await user.click(button('离开房间'))
+      await user.click(button('离开房间'))
+      expect(client.calls).toEqual([['leaveRoom']])
+    })
+
+    it('forgets the question when it turns out to be another room', async () => {
+      const { user, update } = returning()
+      await user.click(button('离开房间'))
+      update({ enteringRoomId: '100002' })
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
   })
 
   it('blocks everything that needs a connection while there is none', async () => {
@@ -147,5 +178,13 @@ describe('Lobby', () => {
     const { client, user } = renderLobby([])
     await user.click(button('退出登录'))
     expect(client.calls).toEqual([['signOut']])
+  })
+
+  it('does not sign out while another page is in charge, which may have another player', async () => {
+    const { client, user } = renderLobby([], {
+      connection: { status: 'replaced', attempt: 0, retryAt: null }
+    })
+    await user.click(button('退出登录'))
+    expect(client.calls).toEqual([])
   })
 })

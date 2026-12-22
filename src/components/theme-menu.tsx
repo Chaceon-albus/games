@@ -38,7 +38,7 @@ export function ThemeMenu() {
                 <DropdownMenu.RadioItem
                   key={value}
                   value={value}
-                  className="flex h-10 items-center gap-2.5 rounded-lg px-2.5 text-sm outline-none data-highlighted:bg-accent"
+                  className="flex h-10 items-center gap-2.5 rounded-lg px-2.5 text-sm -outline-offset-2 data-highlighted:bg-accent"
                 >
                   <Icon className="size-4 text-muted-foreground" />
                   <span className="grow">{label}</span>

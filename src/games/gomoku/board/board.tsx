@@ -1,11 +1,13 @@
 import type { Coord, Move, StoneColor } from '@shared/gomoku/protocol'
-import { memo } from 'react'
+import { memo, type Ref } from 'react'
 import { BoardCells } from './board-cells'
 import { BoardPicture } from './board-picture'
 import { COLUMN_NAMES, ROW_NAMES } from './coordinates'
 import './board.css'
 
 interface BoardProps {
+  /** The grid of cells, for whoever has to hand the keyboard over to the board. */
+  gridRef?: Ref<HTMLDivElement>
   board: (StoneColor | null)[][]
   moves: Move[]
   winningLine: Coord[]
@@ -16,6 +18,7 @@ interface BoardProps {
 }
 
 export const Board = memo(function Board({
+  gridRef,
   board,
   moves,
   winningLine,
@@ -34,6 +37,7 @@ export const Board = memo(function Board({
           draft={draft}
         />
         <BoardCells
+          gridRef={gridRef}
           board={board}
           lastMove={moves.at(-1) ?? null}
           winningLine={winningLine}

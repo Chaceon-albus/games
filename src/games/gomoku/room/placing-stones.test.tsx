@@ -1,6 +1,6 @@
 import { screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { inRoom, matchRoom } from '@/test/fake-gomoku-client'
+import { inRoom, matchRoom, player, SYNCED } from '@/test/fake-gomoku-client'
 import { setMedia, TOUCH } from '@/test/media'
 import { renderGomoku } from '@/test/render-gomoku'
 
@@ -44,15 +44,73 @@ describe('placing a stone', () => {
     expect(client.calls).toEqual([['placeStone', { row: 7, col: 10 }]])
   })
 
-  it('forgets the chosen point when the position changes', async () => {
-    setMedia(TOUCH)
-    const { user, updateRoom } = renderGomoku(inRoom(matchRoom(OPENING)))
+  describe('forgets the chosen point', () => {
+    const ELSEWHERE = matchRoom([OPENING[0], { row: 0, col: 1 }])
 
-    await user.click(cell('K8，空'))
-    // The opponent took a stone back and placed it elsewhere.
-    updateRoom({ history: matchRoom([...OPENING, { row: 0, col: 0 }, { row: 0, col: 1 }]).history })
-    expect(cell('K8，空')).toBeInTheDocument()
-    expect(confirmButton()).toHaveAttribute('aria-disabled', 'true')
+    /** The next tap on the chosen point has to choose it again instead of placing a stone. */
+    const expectForgotten = async ({ client, user }: ReturnType<typeof renderGomoku>) => {
+      expect(cell('K8，空')).toBeInTheDocument()
+      expect(confirmButton()).toHaveAttribute('aria-disabled', 'true')
+      await user.click(cell('K8，空'))
+      expect(client.calls).toEqual([])
+    }
+    const choose = async () => {
+      setMedia(TOUCH)
+      const page = renderGomoku(inRoom(matchRoom(OPENING)))
+      await page.user.click(cell('K8，空'))
+      return page
+    }
+
+    it('when the opponent takes a stone back and places it elsewhere', async () => {
+      const page = await choose()
+      const { history, turn } = matchRoom(OPENING.slice(0, 1))
+      page.updateRoom({ history, turn })
+      page.updateRoom({ history: ELSEWHERE.history, turn: ELSEWHERE.turn })
+      await expectForgotten(page)
+    })
+
+    it('when another position appears at once with as many stones', async () => {
+      const page = await choose()
+      page.updateRoom({ history: ELSEWHERE.history })
+      await expectForgotten(page)
+    })
+
+    it('when the turn is over, even if the same position comes back', async () => {
+      const page = await choose()
+      page.updateRoom({ turn: 'white' })
+      page.updateRoom({ turn: 'black' })
+      await expectForgotten(page)
+    })
+
+    it('when the connection is lost', async () => {
+      const page = await choose()
+      page.update({ connection: { status: 'waiting', attempt: 1, retryAt: null } })
+      page.update({ connection: SYNCED })
+      await expectForgotten(page)
+    })
+
+    it('when a stone is on its way, even if it is refused', async () => {
+      const page = await choose()
+      page.update({ pendingMove: { row: 0, col: 0 } })
+      page.update({ pendingMove: null })
+      await expectForgotten(page)
+    })
+
+    it('when this player stops confirming stones, even if only for a moment', async () => {
+      const page = await choose()
+      await page.user.click(screen.getByRole('button', { name: '设置' }))
+      await page.user.click(screen.getByRole('switch', { name: '落子确认' }))
+      await page.user.click(screen.getByRole('switch', { name: '落子确认' }))
+      await page.user.keyboard('{Escape}')
+      await expectForgotten(page)
+    })
+
+    it('but not when only the room around the board changes', async () => {
+      const { client, user, updateRoom } = await choose()
+      updateRoom({ history: [...matchRoom(OPENING).history], spectators: [player('阿远')] })
+      await user.click(confirmButton())
+      expect(client.calls).toEqual([['placeStone', { row: 7, col: 10 }]])
+    })
   })
 
   it('remembers whether this player wants to confirm', async () => {
@@ -68,7 +126,7 @@ describe('placing a stone', () => {
     expect(localStorage.getItem('gomoku.confirm-move')).toBe('on')
   })
 
-  it('forgets the chosen point when this player no longer wants to confirm', async () => {
+  it('shows no chosen point to a player who no longer wants to confirm', async () => {
     setMedia(TOUCH)
     const { client, user } = renderGomoku(inRoom(matchRoom(OPENING)))
     await user.click(cell('K8，空'))

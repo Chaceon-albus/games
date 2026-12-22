@@ -15,9 +15,11 @@ const COLOR_NAMES: Record<StoneColor, string> = { black: '黑', white: '白' }
 export function describePlay(room: RoomStateView, view: GameView): PlayStatus {
   if (isAskedToRetract(room, view)) {
     const move = view.lastMove ? ` ${coordName(view.lastMove)}` : '上一手'
+    // Either player may ask at any time, so the one who answers is not always on turn.
+    const choice = view.isMyTurn ? '您也可以不理会，直接落子' : '是否同意？'
     return {
       title: `【${room.retractRequesterName}】请求悔棋`,
-      detail: `将撤回${move}，您也可以不理会，直接落子`,
+      detail: `将撤回${move}，${choice}`,
       needsPlayer: true
     }
   }
@@ -28,14 +30,14 @@ export function describePlay(room: RoomStateView, view: GameView): PlayStatus {
   }
 }
 
+/** The match that this player is in the middle of, if any. */
+export function ownMatchId(room: RoomStateView, view: GameView): string | null {
+  return view.stage === 'playing' && view.selfRole !== 'spectator' ? room.matchId : null
+}
+
 /** Whether the opponent is waiting for this player to agree to a retract. */
 export function isAskedToRetract(room: RoomStateView, view: GameView): boolean {
-  return (
-    view.stage === 'playing' &&
-    view.selfRole !== 'spectator' &&
-    room.retractPending &&
-    !room.retractRequestedBySelf
-  )
+  return ownMatchId(room, view) !== null && room.retractPending && !room.retractRequestedBySelf
 }
 
 /** The seat this player holds, if any. */

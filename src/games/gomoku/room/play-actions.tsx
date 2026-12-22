@@ -1,5 +1,5 @@
 import type { ClientAction, RoomStateView } from '@shared/gomoku/protocol'
-import { useState } from 'react'
+import type { RefObject } from 'react'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { coordName } from '../board/coordinates'
@@ -7,28 +7,56 @@ import type { StonePlacement } from '../board/use-stone-placement'
 import { useGomokuClient, useGomokuState } from '../client/react'
 import type { GameView } from '../client/view'
 import { reportFailure } from '../errors'
-import { isAskedToRetract, otherSeat, selfSeat } from './play-status'
+import { isAskedToRetract, otherSeat, ownMatchId, selfSeat } from './play-status'
+import { useActionFocus } from './use-action-focus'
 import { useCountdown } from './use-countdown'
+import { useMatchConfirmation } from './use-match-confirmation'
 
 interface PlayActionsProps {
   room: RoomStateView
   view: GameView
   placement: StonePlacement
+  gridRef: RefObject<HTMLElement | null>
 }
 
 /** What this person can do now, in one row that keeps its height in every stage. */
-export function PlayActions(props: PlayActionsProps) {
+export function PlayActions({ room, view, placement, gridRef }: PlayActionsProps) {
+  const client = useGomokuClient()
+  const { rowProps, moveFocusOn } = useActionFocus(gridRef)
+  // Lives out here, since a retract request takes the button away but not the question.
+  const [isResigning, setIsResigning] = useMatchConfirmation(ownMatchId(room, view))
+
   return (
-    <div role="group" aria-label="对局操作" className="room-actions">
-      <StageActions {...props} />
-    </div>
+    <>
+      <div role="group" aria-label="对局操作" className="room-actions" {...rowProps}>
+        <StageActions
+          room={room}
+          view={view}
+          placement={placement}
+          onResign={() => setIsResigning(true)}
+        />
+      </div>
+      <ConfirmDialog
+        open={isResigning}
+        onOpenChange={setIsResigning}
+        title="确认认输吗？"
+        description="认输后将直接判定对方获得本局胜利。"
+        cancelLabel="继续对局"
+        confirmLabel="确认认输"
+        onConfirm={() => void reportFailure(client.resign())}
+        onFocusLost={moveFocusOn}
+      />
+    </>
   )
 }
 
-function StageActions({ room, view, placement }: PlayActionsProps) {
+interface StageActionsProps extends Omit<PlayActionsProps, 'gridRef'> {
+  onResign: () => void
+}
+
+function StageActions({ room, view, placement, onResign }: StageActionsProps) {
   if (view.selfRole === 'spectator') return <SpectatorActions view={view} />
   if (view.stage !== 'playing') return <ReadyButton view={view} />
-  if (isAskedToRetract(room, view)) return <RetractAnswer />
   return (
     <>
       {placement.needsConfirm && (
@@ -36,8 +64,14 @@ function StageActions({ room, view, placement }: PlayActionsProps) {
           落子{placement.draft && ` ${coordName(placement.draft)}`}
         </Button>
       )}
-      <RetractButton room={room} />
-      <ResignButton />
+      {isAskedToRetract(room, view) ? (
+        <RetractAnswer />
+      ) : (
+        <>
+          <RetractButton room={room} />
+          <ResignButton onClick={onResign} />
+        </>
+      )}
     </>
   )
 }
@@ -119,31 +153,12 @@ function RetractButton({ room }: { room: RoomStateView }) {
   )
 }
 
-function ResignButton() {
-  const client = useGomokuClient()
+function ResignButton({ onClick }: { onClick: () => void }) {
   const isBlocked = useIsBlocked('resign')
-  const [isOpen, setIsOpen] = useState(false)
-
   return (
-    <>
-      <Button
-        variant="outline"
-        className="text-destructive"
-        blocked={isBlocked}
-        onClick={() => setIsOpen(true)}
-      >
-        认输
-      </Button>
-      <ConfirmDialog
-        open={isOpen}
-        onOpenChange={setIsOpen}
-        title="确认认输吗？"
-        description="认输后将直接判定对方获得本局胜利。"
-        cancelLabel="继续对局"
-        confirmLabel="确认认输"
-        onConfirm={() => void reportFailure(client.resign())}
-      />
-    </>
+    <Button variant="outline" className="text-destructive" blocked={isBlocked} onClick={onClick}>
+      认输
+    </Button>
   )
 }
 
