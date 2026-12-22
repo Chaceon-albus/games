@@ -1,8 +1,14 @@
 // The free plan allows 100,000 written and 5,000,000 read rows a day. Index entries and alarms count
 // as written rows as well. These tests hold the frequent actions to what they cost today.
-import { RESERVATION_TTL_MS } from '@shared/gomoku/limits'
+import {
+  HEARTBEAT_INTERVAL_MS,
+  RESERVATION_TTL_MS,
+  SOCKET_SILENCE_TIMEOUT_MS,
+  WAITING_AUDIT_INTERVAL_MS
+} from '@shared/gomoku/limits'
 import { reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { RoomDocument } from './games/gomoku/document'
 import {
   advance,
   lobbyStub,
@@ -119,6 +125,58 @@ it('charges a player a handful of rows for a visit', async () => {
   expect(room.written()).toBe(2)
   // The membership and the summary
   expect(lobby.written()).toBe(2)
+})
+
+// The README derives from this what a room costs in a day without any action. That is why the times
+// are plain numbers here.
+it('charges one row for an audit that finds everybody in place', async () => {
+  vi.setSystemTime(Date.now())
+  const table = await openRoom(['甲', '乙'])
+  const stub = roomStub(table.roomId)
+  const lobby = await countRows(lobbyStub())
+  const room = await countRows(stub)
+  /** A sign of life from both. Like a heartbeat, chat writes nothing. */
+  const showLife = async () => {
+    for (const socket of table.sockets) {
+      expect(await socket.request('send_chat', { text: '在' })).toBe('ok')
+    }
+  }
+  /** Runs the audit that is due, and returns the seconds until the next one. */
+  const audit = async () => {
+    // A report to the lobby that is still under way would be counted as well.
+    await vi.waitFor(async () => {
+      const report = await runInDurableObject(stub, (_, { storage }) => {
+        const query = "SELECT document ->> 'report' AS report FROM room"
+        return storage.sql.exec<{ report: string }>(query).one().report
+      })
+      const { sequence, acknowledged } = JSON.parse(report) as RoomDocument['report']
+      expect(acknowledged).toBe(sequence)
+    })
+    room.written()
+    lobby.written()
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect([room.written(), lobby.written()]).toEqual([1, 0])
+    const next = await runInDurableObject(stub, (_, { storage }) => storage.getAlarm())
+    return (next! - Date.now()) / 1_000
+  }
+
+  advance(WAITING_AUDIT_INTERVAL_MS)
+  await showLife()
+  expect(await audit()).toBe(300)
+
+  await startMatch(table)
+  advance(SOCKET_SILENCE_TIMEOUT_MS)
+  await showLife()
+  expect(await audit()).toBe(150)
+  // Somebody who is there is silent for the time between two heartbeats at most.
+  advance(SOCKET_SILENCE_TIMEOUT_MS - HEARTBEAT_INTERVAL_MS)
+  await showLife()
+  advance(HEARTBEAT_INTERVAL_MS)
+  expect(await audit()).toBe(125)
+  expect(table.sockets[0]!.state).toMatchObject({
+    status: 'playing',
+    opponent: { isOffline: false }
+  })
 })
 
 it('reads no more sessions in an alarm when there are more of them', async () => {
