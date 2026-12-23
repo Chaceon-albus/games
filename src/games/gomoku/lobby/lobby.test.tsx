@@ -69,6 +69,19 @@ describe('Lobby', () => {
     ])
   })
 
+  it('says of every room who hosts it, what goes on and how many watch', () => {
+    renderLobby([
+      room('100001'),
+      room('100002', { creatorName: '阿远', playerCount: 2 }),
+      room('100003', { status: 'playing', playerCount: 2, spectatorCount: 3 })
+    ])
+    expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      '房间 100001房主 小红 · 100001等待对手加入',
+      '房间 100002房主 阿远 · 100002准备中观战',
+      '房间 100003房主 小红 · 100003对局中 · 3 人观战观战'
+    ])
+  })
+
   it('finds a room by name, host or number once there are many', async () => {
     const many = Array.from({ length: 12 }, (_, index) => room(String(100_010 + index)))
     const { user, update } = renderLobby(many.slice(0, 3))

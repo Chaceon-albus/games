@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
+import { StoneDisc } from '../board/stone'
 import { useGomokuClient } from '../client/react'
 import { reportFailure } from '../errors'
 
@@ -27,7 +28,7 @@ export function RoomList({ rooms, isBlocked }: { rooms: LobbyRoom[]; isBlocked: 
         />
       )}
       {visible.length > 0 ? (
-        <ul aria-label="房间列表" className="divide-y rounded-xl border bg-card">
+        <ul role="list" aria-label="房间列表" className="divide-y rounded-xl border bg-card">
           {visible.map(room => (
             <RoomRow key={room.id} room={room} isBlocked={isBlocked} />
           ))}
@@ -45,27 +46,39 @@ function RoomRow({ room, isBlocked }: { room: LobbyRoom; isBlocked: boolean }) {
   const isFull = !isJoinable && room.spectatorCount >= room.maxSpectators
   const action = isJoinable ? '加入' : isFull ? '已满员' : '观战'
 
+  // With enlarged text on a phone the button stands below the words, and the stones are left out.
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 py-3 pr-3 pl-4 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+    <li className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3.5 py-3 pr-3 pl-4 @max-2xs:grid-cols-1 @xl:grid-cols-[auto_minmax(0,1fr)_auto_auto] @xl:gap-x-4">
+      {/* How many seats are taken. The status says the same in words. */}
+      <span className="row-span-2 flex gap-1 *:size-5 @max-2xs:hidden @xl:row-span-1">
+        <StoneDisc color="black" />
+        <StoneDisc color={room.playerCount > 1 ? 'white' : null} />
+      </span>
       <div>
         <p className="truncate font-medium" title={room.name}>
           {room.name}
         </p>
         <p className="flex text-xs text-muted-foreground">
-          <span className="truncate">房主 {room.creatorName}</span>
+          <span className="truncate">
+            {/* The name itself matters more where the line is short. */}
+            <span className="@max-xs:sr-only">房主 </span>
+            {room.creatorName}
+          </span>
           <span className="shrink-0 whitespace-pre tabular-nums"> · {room.id}</span>
         </p>
       </div>
-      <div className="flex gap-2 text-xs text-muted-foreground sm:block sm:text-right">
-        <p className={cn('sm:text-sm', isJoinable && 'text-primary')}>{statusLabel(room)}</p>
-        <p className="tabular-nums">
-          {room.playerCount}/{room.maxPlayers} 人
-          {room.spectatorCount > 0 && ` · 观战 ${room.spectatorCount}`}
-        </p>
+      <div className="col-start-2 flex flex-wrap text-xs text-muted-foreground @max-2xs:col-start-1 @xl:col-start-3 @xl:block @xl:text-right">
+        <p className={cn('@xl:text-sm', isJoinable && 'text-primary')}>{statusLabel(room)}</p>
+        {room.spectatorCount > 0 && (
+          <p className="tabular-nums">
+            <span className="whitespace-pre @xl:hidden"> · </span>
+            {room.spectatorCount} 人观战
+          </p>
+        )}
       </div>
       <Button
-        variant={isJoinable ? 'primary' : 'outline'}
-        className="col-start-2 row-span-2 row-start-1 w-18 px-0 sm:col-start-3 sm:row-span-1"
+        variant={isJoinable ? 'soft' : 'outline'}
+        className="col-start-3 row-span-2 row-start-1 w-18 px-0 @max-2xs:col-start-1 @max-2xs:row-span-1 @max-2xs:row-start-3 @max-2xs:mt-2 @max-2xs:w-full @xl:col-start-4 @xl:row-span-1"
         aria-label={`${action} ${room.name}`}
         blocked={isBlocked || isFull}
         onClick={() => void reportFailure(client.joinRoom(room.id))}

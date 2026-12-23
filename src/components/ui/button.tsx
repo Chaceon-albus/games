@@ -8,6 +8,8 @@ const buttonVariants = cva(
     variants: {
       variant: {
         primary: 'bg-action text-action-foreground not-aria-disabled:hover:bg-action/90',
+        // Invites without competing with the primary button of the page
+        soft: 'bg-turn text-primary not-aria-disabled:hover:bg-turn/80',
         outline: 'border border-button-border bg-card not-aria-disabled:hover:bg-accent',
         ghost: 'not-aria-disabled:hover:bg-accent aria-expanded:bg-accent',
         danger:

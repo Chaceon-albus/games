@@ -1,3 +1,4 @@
+import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
 import { CrystalMark } from '@/components/crystal-mark'
 import { ThemeMenu } from '@/components/theme-menu'
@@ -34,7 +35,7 @@ function GomokuCard() {
   return (
     <Link
       to="/gomoku/"
-      className="flex flex-col overflow-hidden rounded-xl border bg-card transition-colors duration-150 hover:border-primary"
+      className="group flex flex-col overflow-hidden rounded-xl border bg-card transition-colors duration-150 hover:border-primary"
       onFocus={preload}
       onPointerEnter={preload}
     >
@@ -43,6 +44,13 @@ function GomokuCard() {
         <h2 className="text-xl font-semibold">五子棋</h2>
         <p className="mt-2 text-sm/6 text-muted-foreground">
           胜固欣然，败亦可喜。方寸博弈，看谁先落子成线。
+        </p>
+        <p className="mt-4 flex items-center gap-1.5 text-sm font-medium text-primary">
+          开始游戏
+          <ArrowRight
+            aria-hidden
+            className="size-4 transition-transform duration-150 group-hover:translate-x-1"
+          />
         </p>
       </div>
     </Link>

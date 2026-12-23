@@ -2,7 +2,7 @@ import { screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { renderGomoku } from '@/test/render-gomoku'
 
-const field = () => screen.getByRole<HTMLInputElement>('textbox', { name: '请输入您的昵称' })
+const field = () => screen.getByRole<HTMLInputElement>('textbox', { name: '您的昵称' })
 const enter = () => screen.getByRole('button', { name: '进入游戏' })
 
 describe('SignIn', () => {

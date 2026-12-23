@@ -3,7 +3,7 @@ import { useId, useRef, useState, type SubmitEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
-import { StoneDisc } from './board/stone'
+import { Bowls } from './board/bowl'
 import { useGomokuClient, useGomokuState } from './client/react'
 import { reportFailure } from './errors'
 import { fitsNickname, randomNickname } from './nickname'
@@ -37,16 +37,14 @@ export function SignIn() {
         className="w-full max-w-88 rounded-xl border bg-card p-6 sm:p-8"
         onSubmit={event => void handleSubmit(event)}
       >
-        <div className="mb-7 flex items-center gap-3">
-          <span className="flex -space-x-2.5">
-            <StoneDisc color="black" className="size-8" />
-            <StoneDisc color="white" className="size-8" />
-          </span>
-          <h1 className="text-2xl font-semibold">五子棋</h1>
+        <div className="mb-7 flex flex-col items-center text-center">
+          <Bowls className="*:size-18" />
+          <h1 className="mt-4 text-2xl font-semibold">五子棋</h1>
+          <p className="mt-1 text-sm text-muted-foreground">取个名字，就可以开局了</p>
         </div>
 
         <label htmlFor={id} className="mb-2 block text-sm font-medium">
-          请输入您的昵称
+          您的昵称
         </label>
         <Input
           ref={inputRef}

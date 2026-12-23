@@ -12,13 +12,15 @@ const OPTIONS: Record<Theme, { label: string; Icon: typeof Sun }> = {
 
 export function ThemeMenu() {
   const theme = useStoredChoice(themeChoice)
-  const { label, Icon } = OPTIONS[theme]
+  const { label } = OPTIONS[theme]
 
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
         <IconButton label={`主题：${label}`}>
-          <Icon />
+          {/* What the page looks like now, also while it follows the system */}
+          <Sun className="dark:hidden" />
+          <Moon className="hidden dark:block" />
         </IconButton>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>

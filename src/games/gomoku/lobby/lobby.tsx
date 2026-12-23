@@ -49,7 +49,7 @@ export function Lobby() {
           )}
         </div>
       </div>
-      <main className="mx-auto w-full max-w-2xl px-4 pb-16">
+      <main className="@container mx-auto w-full max-w-2xl px-4 pb-16">
         <CreateRoomForm nickname={nickname} isBlocked={isBlocked} />
         <Rooms isBlocked={isBlocked} />
       </main>
@@ -73,11 +73,16 @@ function Rooms({ isBlocked }: { isBlocked: boolean }) {
 
   return (
     <section aria-labelledby="rooms-title" className="mt-8">
-      <div className="mb-2 flex items-center justify-between">
+      <div className="mb-2 flex flex-wrap items-center justify-between">
         <h2 id="rooms-title" className="text-lg font-semibold">
           游戏大厅
         </h2>
-        <Button variant="ghost" blocked={isRefreshBlocked} onClick={() => void refresh()}>
+        <Button
+          variant="ghost"
+          className="-mr-3 px-3 text-muted-foreground"
+          blocked={isRefreshBlocked}
+          onClick={() => void refresh()}
+        >
           <RefreshCw /> 刷新列表
         </Button>
       </div>
