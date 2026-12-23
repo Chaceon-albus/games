@@ -1,25 +1,13 @@
 /*
  * The board is a whole number of device pixels per cell, so the grid lines are equally far apart. The
  * layout around it sets --board-space, the side of the square it may take up, --rim, the wood beyond
- * the outer cells as a share of a cell, and --board-thickness, how much of its front shows below that
- * square.
+ * the outer cells as a share of a cell, --board-thickness, how much of its front shows below that
+ * square, and --coordinates: `visible` where the rim has room for them, `hidden` elsewhere.
  */
 .board {
-  --exact-cell: calc((var(--board-space) - var(--board-labels)) / (15 + 2 * var(--rim)));
+  --exact-cell: calc(var(--board-space) / (15 + 2 * var(--rim)));
   --cell: max(20px, var(--exact-cell));
 
-  position: relative;
-  box-sizing: border-box;
-  width: calc(var(--cell) * (15 + 2 * var(--rim)) + var(--board-labels));
-  padding: 0 0 var(--board-labels) var(--board-labels);
-}
-@supports (width: round(down, 1px, 1px)) {
-  .board {
-    --cell: round(down, max(20px, var(--exact-cell)), var(--device-pixel));
-  }
-}
-
-.board-wood {
   position: relative;
   box-sizing: border-box;
   width: calc(var(--cell) * (15 + 2 * var(--rim)));
@@ -34,6 +22,11 @@
     0 6px 8px var(--board-shade),
     0 14px 28px color-mix(in oklab, var(--board-shade) 60%, transparent);
 }
+@supports (width: round(down, 1px, 1px)) {
+  .board {
+    --cell: round(down, max(20px, var(--exact-cell)), var(--device-pixel));
+  }
+}
 
 .board-picture {
   --edge: calc((var(--cell) + var(--grid-line)) / 2);
@@ -47,6 +40,30 @@
   translate: var(--nudge) var(--nudge);
   /* The light around a line at the edge ends with the wood. */
   clip-path: inset(calc(-1 * var(--cell) * var(--rim)) round var(--board-radius));
+}
+
+/*
+ * Few players ever look for the coordinates, so they are small and quiet. They stand halfway between
+ * the edge of the wood and the stones on the outer lines, which reach 0.46 of a cell beyond them. In
+ * the picture, a pixel is as large as a cell.
+ */
+.board-coordinates {
+  --beyond: calc((var(--rim) - 0.04) * 0.5px);
+  /* From the middle of a capital letter or a digit to its foot */
+  --foot: 0.077px;
+
+  fill: var(--board-label);
+  font-size: 0.22px;
+  font-variant-numeric: tabular-nums;
+  text-anchor: middle;
+  user-select: none;
+  visibility: var(--coordinates);
+}
+.board-rows {
+  translate: calc(-1 * var(--beyond)) var(--foot);
+}
+.board-columns {
+  translate: 0 calc(15px + var(--beyond) + var(--foot));
 }
 
 .board-picture .stone {
@@ -156,33 +173,4 @@
   .board-cell:hover::before {
     opacity: 0.45;
   }
-}
-
-/*
- * Coordinates sit beside the wood, where quiet text still has enough contrast. Without any
- * --board-labels nothing is left of them.
- */
-.board-labels {
-  position: absolute;
-  display: grid;
-  overflow: hidden;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  place-items: center;
-  user-select: none;
-}
-.board-rows {
-  top: calc(var(--cell) * var(--rim));
-  left: 0;
-  width: var(--board-labels);
-  grid-auto-rows: var(--cell);
-}
-.board-columns {
-  bottom: calc(-1 * var(--board-thickness));
-  left: calc(var(--board-labels) + var(--cell) * var(--rim));
-  height: var(--board-labels);
-  grid-auto-columns: var(--cell);
-  grid-auto-flow: column;
 }

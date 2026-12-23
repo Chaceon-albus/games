@@ -8,12 +8,12 @@
   background-blend-mode: multiply;
 }
 /*
- * The cover shows 8.5 by 5.3 cells, out of 15.6 with the rim: as coarse a grain as on the board. The
+ * The cover shows 8.5 by 5.3 cells, out of 15.8 with the rim: as coarse a grain as on the board. The
  * picture on it is a little larger, because only whole cells keep their size to the pixel.
  */
 .wood-corner {
   overflow: hidden;
-  background-size: 184% 294%;
+  background-size: 186% 298%;
   container-type: inline-size;
 }
 .wood-corner svg {

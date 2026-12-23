@@ -51,6 +51,21 @@ describe('Board', () => {
     expect(cell('I9，白子，最后一手')).toBeInTheDocument()
   })
 
+  it('prints the coordinates at the lines that they name', () => {
+    const { picture } = renderBoard([])
+    const printed = (side: string, axis: string) =>
+      Array.from(picture()!.querySelectorAll(`${side} text`), text => [
+        text.textContent,
+        Number(text.getAttribute(axis))
+      ])
+    expect(printed('.board-rows', 'y')).toEqual(
+      Array.from({ length: 15 }, (_, row) => [String(15 - row), row + 0.5])
+    )
+    expect(printed('.board-columns', 'x')).toEqual(
+      Array.from('ABCDEFGHIJKLMNO', (name, col) => [name, col + 0.5])
+    )
+  })
+
   it('names the winning line, the pending stone and the chosen point', () => {
     const pendingMove: Move = { ...at(0, 0), player: 'black' }
     const draft: Move = { ...at(0, 1), player: 'black' }

@@ -15,9 +15,9 @@
 }
 
 .room-layout {
-  --board-labels: 0rem;
   --board-radius: 0px;
   --board-thickness: 4px;
+  --coordinates: hidden;
   --rim: 0.15;
   /* In a narrow window that is wider than high, one still sees the whole board. */
   --board-space: min(100cqw, 100svh);
@@ -54,11 +54,10 @@
     '.' minmax(0, 1fr)
     'chat' auto / minmax(0, 1fr);
 }
-.room-main > * {
+.room-main > :not(.board) {
   width: 100%;
 }
 .room-main > .board {
-  width: auto;
   grid-area: board;
 }
 .room-players {
@@ -130,10 +129,10 @@
 @media (orientation: portrait) and (width < 64rem) {
   @container room (width >= 40rem) {
     .room-layout {
-      --board-labels: 1.5rem;
       --board-radius: 0.375rem;
-      --rim: 0.3;
-      --board-space: min(49rem, 100cqw - 3rem, 100svh - 20rem);
+      --coordinates: visible;
+      --rim: 0.4;
+      --board-space: min(49rem, 100cqw - 3rem, 100svh - 20.5rem);
       --bowl-size: 3.25rem;
       --badge: 1.375rem;
       --seal-size: 1.5rem;
@@ -141,10 +140,8 @@
     .room-seat-host {
       display: inline;
     }
-    /* As wide as the wood, without the coordinates to the left of it */
     .room-main > :not(.board, .room-chat-bar) {
-      width: calc(min(100%, var(--board-space)) - var(--board-labels));
-      margin-left: var(--board-labels);
+      width: min(100%, var(--board-space));
     }
     .room-players {
       padding: 0;
@@ -158,6 +155,7 @@
     }
     .room-main > .room-actions {
       width: min(100%, 26rem);
+      margin-top: 1.5rem;
     }
   }
 }
@@ -230,12 +228,11 @@
 @media (width >= 64rem) and (height > 37.5rem) {
   .room-layout {
     --panel: min(21.5rem, 45cqw);
-    --board-labels: 1.5rem;
     --board-radius: 0.375rem;
-    --rim: 0.3;
-    --board-space: min(49rem, 100svh - 7.5rem, 100cqw - var(--panel) - 4.5rem);
-    /* From the lower edge of the wood to that of the coordinates below it */
-    --below-wood: calc(var(--board-labels) - var(--board-thickness));
+    --coordinates: visible;
+    --rim: 0.4;
+    --board-height: calc(100svh - 7.5rem - var(--board-thickness));
+    --board-space: min(49rem, var(--board-height), 100cqw - var(--panel) - 4.75rem);
     --card-shadow: 0 1px 2px color-mix(in oklab, var(--board-shade) 50%, transparent);
     --bowl-size: 3rem;
     --badge: 1.25rem;
@@ -260,8 +257,10 @@
       'board .' 1rem
       'board chat' minmax(12rem, 1fr) / auto var(--panel);
   }
+  /* The cards beside it end where its front does. */
   .room-main > .board {
     align-self: start;
+    margin-bottom: var(--board-thickness);
   }
   /* The card behind the match */
   .room-main::before {
@@ -294,7 +293,6 @@
     /* The board alone sets the height of the column, however long the conversation gets. */
     contain: size;
     border: 1px solid var(--border);
-    margin-bottom: var(--below-wood);
     border-radius: 0.875rem;
     grid-area: chat;
   }
@@ -318,7 +316,7 @@
     @container room (width >= 76rem) {
       .room-layout {
         --side: min(15.5rem, 23cqw);
-        --board-space: min(49rem, 100svh - 7.5rem, 100cqw - 2 * var(--side) - 6.5rem);
+        --board-space: min(49rem, var(--board-height), 100cqw - 2 * var(--side) - 7rem);
         --bowl-size: clamp(4.5rem, 13svh, 6.75rem);
         --halo: 0.4375rem;
         --badge: 1.75rem;
@@ -332,12 +330,7 @@
           'status board chat' minmax(6rem, 1fr)
           'actions board chat' auto / minmax(var(--side), 19rem) auto minmax(var(--side), 19rem);
       }
-      .room-main > .board {
-        /* The coordinates hang in the gap, so that the wood is as far from one side as the other. */
-        margin-left: calc(-1 * var(--board-labels));
-      }
       .room-main::before {
-        margin-bottom: var(--below-wood);
         grid-area: status / status / actions / status;
       }
 
@@ -394,9 +387,6 @@
         line-height: 1.5rem;
       }
 
-      .room-actions {
-        margin-bottom: calc(var(--below-wood) + 0.75rem);
-      }
       .room-actions > [data-place] {
         flex-basis: 100%;
       }

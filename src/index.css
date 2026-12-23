@@ -57,6 +57,8 @@
   /* Lamplight around the stones that have won */
   --board-light: oklch(0.955 0.05 88 / 0.6);
   --board-line: oklch(0.505 0.04 68);
+  /* The coordinates, there for whoever looks for them */
+  --board-label: oklch(0.505 0.04 68);
   --board-focus: oklch(0.42 0.055 170);
   --stone-black-lit: oklch(0.345 0.008 72);
   --stone-black: oklch(0.295 0.008 70);
@@ -125,6 +127,7 @@
   --board-shade: oklch(0.1 0.01 60 / 0.42);
   --board-light: oklch(0.78 0.06 82 / 0.6);
   --board-line: oklch(0.385 0.028 68);
+  --board-label: oklch(0.27 0.025 68);
   --board-focus: oklch(0.9 0.03 160);
   --stone-black-lit: oklch(0.298 0.007 72);
   --stone-black: oklch(0.256 0.007 70);
