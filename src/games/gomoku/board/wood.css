@@ -7,7 +7,19 @@
   background: url('./wood.webp') 0 0 / 100% 100% var(--board);
   background-blend-mode: multiply;
 }
-/* The 8.5 by 5.3 cells of the cover, out of 15.6 with the rim: as coarse a grain as on the board */
+/*
+ * The cover shows 8.5 by 5.3 cells, out of 15.6 with the rim: as coarse a grain as on the board. The
+ * picture on it is a little larger, because only whole cells keep their size to the pixel.
+ */
 .wood-corner {
+  overflow: hidden;
   background-size: 184% 294%;
+  container-type: inline-size;
+}
+.wood-corner svg {
+  /* A line with a whole number of device pixels on either side, so that all lines look alike */
+  --cell: calc(
+    round(up, 100cqi / 8.5 - var(--grid-line), 2 * var(--device-pixel)) + var(--grid-line)
+  );
+  width: calc(9 * var(--cell));
 }

@@ -1,24 +1,30 @@
-/* Lines keep their width at every size of the drawing and snap to whole device pixels. */
-.board-line {
-  stroke-width: 1px;
-  vector-effect: non-scaling-stroke;
-  shape-rendering: crispEdges;
+/*
+ * Lines keep their width at every size of the drawing and cover a whole number of device pixels. The
+ * board in board.css makes sure that they begin and end at the edge of a pixel as well. With anything in
+ * between, some of them would look bolder or softer than others.
+ */
+:root {
+  --grid-line: 1px;
+  /* What the frame has on top of that, all of it on the outside */
+  --grid-frame: 1px;
 }
-.board-frame {
-  stroke-width: 2px;
+@supports (width: round(1px, 1px)) {
+  :root {
+    --grid-line: max(var(--device-pixel), round(0.95px, var(--device-pixel)));
+    --grid-frame: max(var(--device-pixel), round(0.6px, var(--device-pixel)));
+  }
+  /* A sharper screen can draw them finer, which small cells need. */
+  @media (min-resolution: 2.5dppx) {
+    :root {
+      --grid-line: max(var(--device-pixel), round(0.667px, var(--device-pixel)));
+    }
+  }
 }
 
-/* A sharper screen can draw them finer, which small cells need. */
-@media (min-resolution: 2dppx) {
-  .board-frame {
-    stroke-width: 1.5px;
-  }
+.board-line {
+  stroke-width: var(--grid-line);
+  vector-effect: non-scaling-stroke;
 }
-@media (min-resolution: 3dppx) {
-  .board-line {
-    stroke-width: 0.667px;
-  }
-  .board-frame {
-    stroke-width: 1.333px;
-  }
+.board-frame {
+  stroke-width: calc(var(--grid-line) + 2 * var(--grid-frame));
 }

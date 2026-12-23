@@ -10,6 +10,8 @@
  */
 :root {
   color-scheme: light;
+  /* One pixel of the screen. lib/device-pixel.ts keeps it up to date. */
+  --device-pixel: 1px;
   --radius: 0.625rem;
   --background: oklch(0.925 0.011 92);
   --foreground: oklch(0.33 0.014 75);

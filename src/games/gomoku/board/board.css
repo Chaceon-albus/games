@@ -1,11 +1,10 @@
 /*
- * The board is a whole number of device pixels per cell, so every grid line lands on the same
- * subpixel and stays sharp. The layout around it sets --board-space, the side of the square it may
- * take up, --rim, the wood beyond the outer cells as a share of a cell, and --board-thickness, how
- * much of its front shows below that square.
+ * The board is a whole number of device pixels per cell, so the grid lines are equally far apart. The
+ * layout around it sets --board-space, the side of the square it may take up, --rim, the wood beyond
+ * the outer cells as a share of a cell, and --board-thickness, how much of its front shows below that
+ * square.
  */
 .board {
-  --device-pixel: 1px;
   --exact-cell: calc((var(--board-space) - var(--board-labels)) / (15 + 2 * var(--rim)));
   --cell: max(20px, var(--exact-cell));
 
@@ -14,14 +13,9 @@
   width: calc(var(--cell) * (15 + 2 * var(--rim)) + var(--board-labels));
   padding: 0 0 var(--board-labels) var(--board-labels);
 }
-@media (min-resolution: 2dppx) {
-  .board {
-    --device-pixel: 0.5px;
-  }
-}
 @supports (width: round(down, 1px, 1px)) {
   .board {
-    --cell: max(20px, round(down, var(--exact-cell), var(--device-pixel)));
+    --cell: round(down, max(20px, var(--exact-cell)), var(--device-pixel));
   }
 }
 
@@ -42,10 +36,15 @@
 }
 
 .board-picture {
+  --edge: calc((var(--cell) + var(--grid-line)) / 2);
+  --nudge: calc(round(var(--edge), var(--device-pixel)) - var(--edge));
+
   display: block;
   width: calc(var(--cell) * 15);
   height: calc(var(--cell) * 15);
   overflow: visible;
+  /* Moves the edges of the lines, the first of which is at --edge, onto the edges of pixels. */
+  translate: var(--nudge) var(--nudge);
 }
 
 .board-picture .stone {
@@ -69,9 +68,8 @@
 .board-guides {
   opacity: 0.6;
   stroke: var(--board-focus);
-  stroke-width: 1.5px;
+  stroke-width: calc(var(--grid-line) + 2 * var(--device-pixel));
   vector-effect: non-scaling-stroke;
-  shape-rendering: crispEdges;
 }
 
 /* Input */

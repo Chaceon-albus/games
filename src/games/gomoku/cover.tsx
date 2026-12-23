@@ -21,15 +21,11 @@ const STONES: Move[] = [
 /** A few stones on a corner of the real board, in the colours of the current theme. */
 export function GomokuCover({ className }: { className?: string }) {
   return (
-    <svg
-      viewBox="3 4 8.5 5.3"
-      preserveAspectRatio="xMidYMid slice"
-      role="img"
-      aria-label="五子棋棋盘"
-      className={cn('wood wood-corner', className)}
-    >
-      <BoardLines />
-      <Stones stones={STONES} />
-    </svg>
+    <div className={cn('wood wood-corner', className)}>
+      <svg viewBox="3 4 9 6" role="img" aria-label="五子棋棋盘">
+        <BoardLines />
+        <Stones stones={STONES} />
+      </svg>
+    </div>
   )
 }
