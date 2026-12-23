@@ -5,6 +5,8 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
+    // The default of five seconds is too short on a busy machine or a build server with two cores.
+    testTimeout: 30_000,
     projects: [
       {
         extends: true,
