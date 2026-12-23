@@ -19,6 +19,28 @@ export function PlayStatusLine({ title, detail }: PlayStatus) {
   )
 }
 
+interface PlayStatusSummaryProps extends PlayStatus {
+  /** Something waits for this player. */
+  needsPlayer: boolean
+}
+
+/** One line for where the state of play is covered. Only screen readers get the rest as well. */
+export function PlayStatusSummary({ title, detail, needsPlayer }: PlayStatusSummaryProps) {
+  return (
+    <p
+      role="status"
+      aria-atomic
+      data-needs-player={needsPlayer || undefined}
+      className="grow truncate text-sm text-muted-foreground transition-colors duration-200 data-needs-player:font-medium data-needs-player:text-primary"
+    >
+      {title}
+      <span className="sr-only">
+        ，<Detail detail={detail} />
+      </span>
+    </p>
+  )
+}
+
 function Detail({ detail }: Pick<PlayStatus, 'detail'>) {
   return typeof detail === 'string' ? detail : <LastMoveLine move={detail} />
 }

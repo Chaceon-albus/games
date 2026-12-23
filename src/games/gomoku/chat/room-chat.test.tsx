@@ -439,13 +439,17 @@ describe('chat on a small screen', () => {
     const { user, updateRoom } = renderGomoku(inRoom(matchRoom([{ row: 7, col: 7 }])))
     await user.click(chatBar())
     const sheet = screen.getByRole('dialog', { name: '聊天' })
-    expect(sheet).toHaveTextContent('等待对方落子')
+    expect(within(sheet).getByText(/^等待对方落子/)).not.toHaveAttribute('data-needs-player')
 
     const { history, turn } = matchRoom([
       { row: 7, col: 7 },
       { row: 7, col: 8 }
     ])
     updateRoom({ history, turn })
-    expect(sheet).toHaveTextContent('轮到您落子')
+    // The rest is for screen readers, which announce the move from here while the board is hidden.
+    const status = within(sheet).getByText(/^轮到您落子/)
+    expect(status).toHaveTextContent('轮到您落子，第 2 手白方I8')
+    expect(status).toHaveAttribute('role', 'status')
+    expect(status).toHaveAttribute('data-needs-player')
   })
 })

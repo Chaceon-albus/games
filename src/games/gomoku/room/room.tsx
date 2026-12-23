@@ -70,7 +70,8 @@ export function Room({ room }: { room: RoomStateView }) {
           <RoomChat
             selfId={room.self.playerId}
             spectators={room.spectators}
-            playTitle={status.title}
+            playStatus={status}
+            needsPlayer={needsPlayer}
             isInline={hasSidePanel}
           />
         </main>

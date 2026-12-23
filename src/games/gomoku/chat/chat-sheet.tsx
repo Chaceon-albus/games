@@ -4,6 +4,8 @@ import { Dialog } from 'radix-ui'
 import type { ReactNode, RefObject } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
 import type { useLostFocus } from '@/hooks/use-lost-focus'
+import type { PlayStatus } from '../room/play-status'
+import { PlayStatusSummary } from '../room/play-status-line'
 
 interface ChatSheetProps {
   /** The line that opens the chat. */
@@ -13,8 +15,9 @@ interface ChatSheetProps {
   lastMessage: ChatMessage | undefined
   unreadCount: number
   spectatorCount: number
-  /** The state of play stays readable while the chat covers the board. */
-  playTitle: string
+  /** Stays readable while the chat covers the board. */
+  playStatus: PlayStatus
+  needsPlayer: boolean
   focusProps: ReturnType<typeof useLostFocus>
   children: ReactNode
 }
@@ -27,7 +30,8 @@ export function ChatSheet({
   lastMessage,
   unreadCount,
   spectatorCount,
-  playTitle,
+  playStatus,
+  needsPlayer,
   focusProps,
   children
 }: ChatSheetProps) {
@@ -73,7 +77,7 @@ export function ChatSheet({
         >
           <div className="flex items-center gap-3 border-b py-1 pr-2 pl-4">
             <Dialog.Title className="text-sm font-semibold">聊天</Dialog.Title>
-            <p className="grow truncate text-sm text-muted-foreground">{playTitle}</p>
+            <PlayStatusSummary {...playStatus} needsPlayer={needsPlayer} />
             <Dialog.Close asChild>
               <IconButton label="收起聊天">
                 <X />

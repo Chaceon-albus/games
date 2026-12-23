@@ -2,6 +2,7 @@ import type { PlayerView } from '@shared/gomoku/protocol'
 import { useId, useRef, useState } from 'react'
 import { useLostFocus } from '@/hooks/use-lost-focus'
 import { useGomokuState } from '../client/react'
+import type { PlayStatus } from '../room/play-status'
 import { Spectators } from '../room/spectators'
 import { ChatComposer } from './chat-composer'
 import { ChatLog } from './chat-log'
@@ -12,12 +13,13 @@ import './chat.css'
 interface RoomChatProps {
   selfId: string
   spectators: PlayerView[]
-  playTitle: string
+  playStatus: PlayStatus
+  needsPlayer: boolean
   /** There is room for the chat beside the board. */
   isInline: boolean
 }
 
-export function RoomChat({ selfId, spectators, playTitle, isInline }: RoomChatProps) {
+export function RoomChat({ selfId, spectators, playStatus, needsPlayer, isInline }: RoomChatProps) {
   const messages = useGomokuState(state => state.chat)
   const [isOpen, setIsOpen] = useState(false)
   const unreadCount = useUnreadCount(messages, selfId, isInline || isOpen)
@@ -61,7 +63,8 @@ export function RoomChat({ selfId, spectators, playTitle, isInline }: RoomChatPr
       lastMessage={messages.at(-1)}
       unreadCount={unreadCount}
       spectatorCount={spectators.length}
-      playTitle={playTitle}
+      playStatus={playStatus}
+      needsPlayer={needsPlayer}
       focusProps={focusProps}
     >
       <div className="px-2">{audience}</div>
