@@ -16,9 +16,16 @@ export function useCanAct(): boolean {
   )
 }
 
-/** Whether this action has to wait. Only one of a kind runs at a time. */
+/**
+ * Whether this action has to wait. Only one of a kind runs at a time. A stone that is on its way turns
+ * a retract request down, so by then it is too late for another answer.
+ */
 export function useIsBlocked(action: ClientAction): boolean {
   const canAct = useCanAct()
-  const isUnderWay = useGomokuState(state => state.pendingActions.has(action))
+  const isUnderWay = useGomokuState(
+    ({ pendingActions }) =>
+      pendingActions.has(action) ||
+      (action === 'retract_respond' && pendingActions.has('place_stone'))
+  )
   return !canAct || isUnderWay
 }

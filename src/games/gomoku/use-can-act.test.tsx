@@ -174,6 +174,7 @@ describe('while the server has yet to answer', () => {
     ['轮到您落子', MY_TURN, PLACING, null],
     ['对手已准备，等您开局', OPPONENT_IS_READY, awaiting('toggle_ready'), null],
     ['对方请求悔棋', ASKED_OFF_TURN, awaiting('retract_respond'), null],
+    ['对方请求悔棋', ASKED_TO_RETRACT, PLACING, null],
     // They can still place a stone instead.
     ['对方请求悔棋', ASKED_TO_RETRACT, awaiting('retract_respond'), '轮到您落子']
   ])('%s: nothing calls for what the player has done', (summons, room, underWay, remaining) => {
@@ -186,6 +187,17 @@ describe('while the server has yet to answer', () => {
     update(underWay)
     expect(document.title).toBe(remaining ? `${remaining} · 五子棋` : '五子棋')
     expect(page.hasAttribute('data-needs-player')).toBe(remaining !== null)
+  })
+
+  it('takes no other answer to a retract request than the stone on its way', async () => {
+    const { client, user, update } = renderGomoku(inRoom(ASKED_TO_RETRACT, PLACING))
+    await user.click(button('拒绝'))
+    await user.click(button('同意悔棋'))
+    expect(client.calls).toEqual([])
+
+    update({ ...FAILED, pendingMove: null })
+    await user.click(button('同意悔棋'))
+    expect(client.calls).toEqual([['respondRetract', true]])
   })
 })
 
