@@ -10,7 +10,7 @@ export default defineConfig({
     projects: [
       {
         extends: true,
-        plugins: [cloudflareTest({ wrangler: { configPath: './wrangler.jsonc' } })],
+        plugins: [cloudflareTest({ config: true })],
         test: { name: 'worker', include: ['worker/**/*.test.ts'] }
       },
       {

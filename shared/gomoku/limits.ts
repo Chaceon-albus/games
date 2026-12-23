@@ -1,5 +1,5 @@
 // Every limit and timing the client and the Worker agree on. The per-minute HTTP and upgrade rate
-// limits are the one exception: they belong to the rate limiting bindings in wrangler.jsonc.
+// limits are the one exception: they belong to the rate limiting bindings in cloudflare.config.ts.
 
 const SECOND = 1_000
 const MINUTE = 60 * SECOND

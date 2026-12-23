@@ -12,7 +12,7 @@ Crystal Games is a small multiplayer game platform. It runs as one TypeScript ap
 - `src/lib/realtime/` contains the connection lifecycle shared by all games. `src/games/gomoku/` contains the Gomoku client and loads on demand.
 - `shared/` contains what both sides agree on: message schemas and types, limits, timings, text rules and protocol fixtures.
 - `worker/` contains the Hono Worker and two SQLite-backed Durable Object classes: `GomokuLobby`, one object per environment, and `GomokuRoom`, one object per room.
-- `wrangler.jsonc` defines assets, bindings, Durable Object classes, rate limits and the development, preview and production environments.
+- `cloudflare.config.ts` defines assets, bindings, Durable Object classes, rate limits and the development, preview and production environments. The Vite plugin and `cf`, the command line of Cloudflare, read it.
 - `backend/`, `frontend/`, `deployment/` and `docker-compose.yml` are the previous application in Go, Vue and Caddy. See [Previous Application](#previous-application).
 
 There is no database besides the storage of the Durable Objects. Chat is never stored. Accounts, rankings and match archives do not exist.
@@ -30,10 +30,10 @@ There is no database besides the storage of the Durable Objects. Chat is never s
 
 - Keep changes focused. Do not reformat or rewrite unrelated files.
 - Preserve unrelated local and untracked work. Inspect `git status` and the relevant diff before finishing.
-- Do not commit secrets or a real `.env` file. The Worker needs no secrets. Should that change, store them with `wrangler secret`, declare their names under `secrets.required` in `wrangler.jsonc` and keep local values in `.dev.vars`, which Git ignores.
+- Do not commit secrets or a real `.env` file. The Worker needs no secrets. Should that change, declare them with `bindings.secret()` in `cloudflare.config.ts`, store their values with `cf workers secrets` and keep local values in `.dev.vars`, which Git ignores.
 - The repository root is one pnpm package with one lockfile. `frontend/lobby/` and `frontend/gomoku/` are separate pnpm projects of the previous application. Run package commands from the package being changed.
 - Change a package's lockfile only when its `package.json` or resolved dependency graph changes.
-- Do not edit or commit generated artifacts such as `node_modules/`, `dist/`, `.wrangler/`, `worker-configuration.d.ts`, TypeScript build metadata, generated auto-import declarations, coverage files, or compiled binaries.
+- Do not edit or commit generated artifacts such as `node_modules/`, `dist/`, `.cloudflare/`, TypeScript build metadata, generated auto-import declarations, coverage files, or compiled binaries.
 
 ## Git and Commit Workflow
 
@@ -88,7 +88,7 @@ Stored data outlives a deployment:
 - Raise `ATTACHMENT_VERSION` in `worker/socket-object.ts` together with the shape of the socket attachment. That closes the sockets a deployment has left connected, and their clients come back by themselves.
 - When the shape of the stored room changes, raise `DOCUMENT_VERSION` in `worker/games/gomoku/document.ts` and let `parseDocument` convert the documents of every older version. Add a room in the new shape to `document.test.ts` and keep the older ones there as they are. A room that cannot be opened holds on to its players, who then get into no other room either. A release also cannot open what a newer one has stored, so name in the commit message how far back a rollback is still safe.
 - The tables of the lobby in `worker/lobby/store.ts` are only created where they are missing. A changed column needs its own statement for the tables that exist.
-- Declare every Durable Object class under `exports` in `wrangler.jsonc`, and never just remove the entry of one that has been deployed. To rename it, replace its `storage` by `"state": "renamed"` and `renamed_to`, and declare the new name next to it. To delete it, replace its `storage` by `"state": "deleted"`. That deletes its data for good. The Worker reaches its own classes through `exports` of `cloudflare:workers`, see `worker/contract.ts`, so they need no binding.
+- Declare every Durable Object class under `exports` in `cloudflare.config.ts`, and never just remove the entry of one that has been deployed. To rename it, replace its `storage` by `state: 'renamed'` and `renamedTo`, and declare the new name next to it. To delete it, replace its `storage` by `state: 'deleted'`. That deletes its data for good. The Worker reaches its own classes through `exports` of `cloudflare:workers`, see `worker/contract.ts`, so they need no binding.
 
 ### HTTP and WebSocket Protocol
 
@@ -119,10 +119,11 @@ The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines ev
 ### Deployment
 
 - `/api/*` and `/ws/*` always reach the Worker. Static assets are served directly. The Worker serves the page shell itself, and only to page navigations, so a missing script is a 404 instead of a page.
-- The Vite mode alone selects the environment. Deploy through the scripts in `package.json`, which build first, and never run `wrangler deploy` on its own.
-- Bindings and variables are not inherited between environments. Change all three together.
-- Keep `code_update_strategy` on `immediate`. By default a busy object goes on with the old code for up to five minutes, and then the pages, the Worker, the lobby and the rooms would talk to each other in different versions.
-- Keep the repository independent of any Cloudflare account. Account and zone ids, `workers.dev` addresses, domains and `routes` are settings in the Cloudflare dashboard, and so are the branches and commands of Workers Builds. The README lists the settings, never their account-specific values.
+- The mode alone selects the environment: `preview`, or `prod` for production. Workers Builds then deploys to the Worker it is connected to, even if the mode has selected the other one.
+- Deploy through the scripts in `package.json`, never with `cf deploy` itself. Without a mode it builds with `production`, which `cloudflare.config.ts` refuses on purpose, but with `--prebuilt` it publishes whatever was built last.
+- Keep `--durable-objects-code-update-mode immediate` on every deployment, rollbacks included. By default a busy object goes on with the old code for up to five minutes, and then the pages, the Worker, the lobby and the rooms would talk to each other in different versions.
+- Keep `--force` in the deploy scripts. Without it, a build stops when the Worker was last changed through the API, or when its settings in the dashboard differ from this repository. With it, a release replaces variables and bindings that were changed there, so change them in `cloudflare.config.ts` only.
+- Keep the repository independent of any Cloudflare account. Account and zone ids, `workers.dev` addresses, domains and routes are settings in the Cloudflare dashboard, and so are the branches and commands of Workers Builds. The README lists the settings, never their account-specific values.
 - Workers Builds calls the scripts `typecheck`, `test`, `deploy:preview` and `deploy:production` by name. Renaming one breaks the releases until the settings in the dashboard have changed as well.
 - A push to `preview` or `main` deploys to that environment. Never push there, deploy, roll back or delete a Worker unless the user explicitly requests it.
 
@@ -140,7 +141,7 @@ pnpm check
 ```
 
 - `pnpm test --project worker` and `pnpm test --project client` run one half of the tests.
-- `pnpm typecheck` generates `worker-configuration.d.ts` first. Run it once after cloning so that editors know the bindings.
+- `pnpm typecheck` generates the types of the Worker in `.cloudflare/types` first. Run it once after cloning so that editors know the bindings.
 - `pnpm deploy:check` builds for production and then checks the deployment without publishing it. `pnpm deploy:preview` and `pnpm deploy:production` publish.
 
 ## Validation Expectations
@@ -150,7 +151,7 @@ pnpm check
 - Lobby or room change: test it in the Workers runtime, including a lost reply, a late message from an earlier visit and a restarted object where they apply. `worker/failures.test.ts` lets every single write of a scenario fail once, so extend that scenario when a change writes something new.
 - Shared protocol change: update the fixtures, then verify the affected flow end to end.
 - UI or multiplayer-flow change: manually test with at least two isolated browser sessions. Cover registration, room creation and joining, readiness, legal and illegal moves, win or draw state, retract, resignation, leaving, and reconnect behavior as relevant.
-- Configuration change: also build with `pnpm build:preview` and check the generated `dist/worker/wrangler.json`.
+- Configuration change: also build with `pnpm build:preview` and check the generated `.cloudflare/output/v1/workers/default/worker.config.json`.
 
 ## Previous Application
 

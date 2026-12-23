@@ -3,8 +3,9 @@
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.cache/tsc/worker.tsbuildinfo",
     "lib": ["ES2024"],
-    "types": []
+    "types": [],
+    "allowImportingTsExtensions": true
   },
-  "include": ["worker", "shared", "worker-configuration.d.ts"],
+  "include": ["worker", "shared", "cloudflare.config.ts", ".cloudflare/types"],
   "exclude": ["**/*.test.ts"]
 }

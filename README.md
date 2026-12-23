@@ -17,7 +17,7 @@ pnpm dev
 ```
 
 Open <http://localhost:5173>. The development server runs the React client, the Worker and its
-Durable Objects together. Their data is in `.wrangler/state`; delete that folder to start afresh.
+Durable Objects together. Their data is in `.cloudflare/state`; delete that folder to start afresh.
 
 A browser has one session per host name. To play against yourself, open
 `http://a.localhost:5173/gomoku` and `http://b.localhost:5173/gomoku` side by side in Chrome, Edge
@@ -44,7 +44,7 @@ or Firefox, or use a second browser profile.
 | `worker/index.ts`               | HTTP routes, origin checks, request limits, socket dispatch and the page shell    |
 | `worker/lobby/`                 | One lobby object: guest sessions, tickets, the room list and who is in which room |
 | `worker/games/gomoku/`          | One object per room. `rules.ts` contains the game rules as pure functions         |
-| `wrangler.jsonc`                | Bindings, Durable Object classes and the three environments                       |
+| `cloudflare.config.ts`          | Bindings, Durable Object classes and the three environments                       |
 
 1. Registering a nickname starts a guest session, kept in an HTTP-only cookie.
 2. For every connection, the client requests a ticket that is valid once and for 30 seconds, opens
@@ -58,7 +58,7 @@ or Firefox, or use a second browser profile.
 
 ## Configuration
 
-`wrangler.jsonc` defines three environments. Each has its own Worker and its own data.
+`cloudflare.config.ts` defines three environments. Each has its own Worker and its own data.
 
 | Environment | Worker                  | Used by                                  |
 | ----------- | ----------------------- | ---------------------------------------- |
@@ -67,9 +67,9 @@ or Firefox, or use a second browser profile.
 | Production  | `crystal-games`         | Pushes to the branch `main`              |
 
 There are no secrets to set. Room sizes, timeouts and text lengths are in `shared/gomoku/limits.ts`.
-Preview and production allow each IP address 60 API calls and 30 socket connections a minute. Raise
-these `ratelimits` in `wrangler.jsonc` if many players share one address, for example at a school.
-Their `namespace_id` must not be used by another Worker in the same Cloudflare account.
+Preview and production allow each IP address about 60 API calls and 30 socket connections a minute.
+Raise these limits in `cloudflare.config.ts` if many players share one address, for example at a
+school. Their `namespace` must not be used by another Worker in the same Cloudflare account.
 
 ## Deploy
 
@@ -99,10 +99,11 @@ git push origin HEAD:main
 ```
 
 Wait for **Workers Builds: crystal-games** and try the same there, except for the ten minutes. Once
-the release has proved itself, write down its version id. You need it to [roll back](#roll-back).
+the release has proved itself, write down its `version_id`, which is the first in this list. You
+need it to [roll back](#roll-back).
 
 ```sh
-pnpm exec wrangler deployments status --name crystal-games
+pnpm exec cf workers deployments list --worker crystal-games
 ```
 
 The client and the Worker are always released together, and rooms with a running match switch to the
@@ -118,11 +119,11 @@ replace the previous application, work through [First release](#first-release) a
 1. Sign in to Cloudflare:
 
    ```sh
-   pnpm exec wrangler login
+   pnpm exec cf auth login
    ```
 
-2. Deploy the preview, then production. Wrangler prints the address of each. Both commands also work
-   later, when a release cannot go through GitHub.
+2. Deploy the preview, then production. Each command prints the address of its Worker. Both also
+   work later, when a release cannot go through GitHub.
 
    ```sh
    pnpm deploy:preview
@@ -148,16 +149,16 @@ replace the previous application, work through [First release](#first-release) a
 
    Do not mix up the columns. Cloudflare deploys whatever the commands build to the connected
    Worker, even the preview to production. It may then open a pull request that renames the Worker
-   in `wrangler.jsonc`: close it, and correct the commands instead.
+   in this repository: close it, and correct the commands instead.
 
    With preview builds, both Workers would build every other branch as well. The excluded paths keep
    changes of the documentation from interrupting matches, unless a push brings 20 commits or more.
 
 To use your own domain, which has to be active in the same Cloudflare account, add it to
 `crystal-games` in the dashboard, under **Settings > Domains & Routes**. Releases leave it alone as
-long as `wrangler.jsonc` contains no `routes`. The `workers.dev` address keeps working next to it,
-unless the production environment in `wrangler.jsonc` says `"workers_dev": false`. If you switch it
-off in the dashboard instead, the next release brings it back.
+long as `cloudflare.config.ts` names no `domains` and no `triggers`. The `workers.dev` address keeps
+working next to it, unless `cloudflare.config.ts` says `workersDev: false` for production. If you
+switch it off in the dashboard instead, the next release brings it back.
 
 ### First release
 
@@ -177,12 +178,13 @@ until the new one has proved itself.
      room, this could last longer than a seat is kept.
    - A match goes on after another `pnpm deploy:preview`, and after [rolling back](#roll-back)
      `crystal-games-preview` to the version before.
-   - `pnpm exec wrangler tail crystal-games-preview` shows no cookie and no ticket.
+   - `pnpm exec cf observability tail --worker crystal-games-preview` shows no cookie and no
+     ticket.
    - The usage of both Durable Object classes in the Cloudflare dashboard, once after a match and
      once after an hour in an open room, fits the numbers under [Free plan](#free-plan).
 2. Release without your domain, and check the `workers.dev` address of the production Worker. Then
-   connect both Workers to the repository, push the same commit to `preview` and to `main`, and see
-   both builds succeed.
+   connect both Workers to the repository, push the same new commit to `preview` and to `main`, and
+   see both builds succeed. An empty one will do: `git commit --allow-empty`.
 3. Announce the switch for a quiet hour. The previous server cannot refuse new matches, and none of
    its rooms and guests can be moved. Ask the players to finish their match before they reload the
    page, because after the switch they cannot return to it.
@@ -213,24 +215,27 @@ A rollback replaces the code and the client but not the stored rooms and session
 how far back you can go:
 
 - Cloudflare refuses to go back past a release that has added, renamed or deleted a Durable Object
-  class, see `exports` in `wrangler.jsonc`.
+  class, see `exports` in `cloudflare.config.ts`.
 - A release cannot open rooms that were stored with a newer `DOCUMENT_VERSION` than its own, see
   `worker/games/gomoku/document.ts`. They stay stored until a release that knows them is back. Until
   then, their players get into no other room, unless they sign out and register again.
 - A release may not be able to use tables of the lobby that a newer one has changed, see
   `worker/lobby/store.ts`.
 
-Choose a version that has proved itself. If you have not written it down, look for it here:
+Choose a version that has proved itself. If you have not written it down, look for it here. To roll
+back the preview, write `crystal-games-preview` in both commands.
 
 ```sh
-pnpm exec wrangler deployments list --name crystal-games
+pnpm exec cf workers deployments list --worker crystal-games
 ```
 
-Make sure that no build of `crystal-games` is running, because it would end the rollback. Without an
-id, Wrangler takes the version before the current one, which may have the same fault.
+Make sure that no build of `crystal-games` is running, because it would end the rollback. Then put
+the id into this command:
 
 ```sh
-pnpm exec wrangler rollback <version-id> --name crystal-games
+pnpm exec cf workers deployments create --worker crystal-games --strategy percentage \
+  --versions '[{"version_id":"<version-id>","percentage":100}]' \
+  --durable-objects-code-update-mode immediate
 ```
 
 The next release ends the rollback as well, so take the fault out of `main` before you push there
