@@ -12,7 +12,7 @@ Crystal Games is a small multiplayer game platform. It runs as one TypeScript ap
 - `src/lib/realtime/` contains the connection lifecycle shared by all games. `src/games/gomoku/` contains the Gomoku client and loads on demand.
 - `shared/` contains what both sides agree on: message schemas and types, limits, timings, text rules and protocol fixtures.
 - `worker/` contains the Hono Worker and two SQLite-backed Durable Object classes: `GomokuLobby`, one object per environment, and `GomokuRoom`, one object per room.
-- `wrangler.jsonc` defines assets, bindings, Durable Object migrations, rate limits and the development, preview and production environments.
+- `wrangler.jsonc` defines assets, bindings, Durable Object classes, rate limits and the development, preview and production environments.
 - `backend/`, `frontend/`, `deployment/` and `docker-compose.yml` are the previous application in Go, Vue and Caddy. See [Previous Application](#previous-application).
 
 There is no database besides the storage of the Durable Objects. Chat is never stored. Accounts, rankings and match archives do not exist.
@@ -88,7 +88,7 @@ Stored data outlives a deployment:
 - Raise `ATTACHMENT_VERSION` in `worker/socket-object.ts` together with the shape of the socket attachment. That closes the sockets a deployment has left connected, and their clients come back by themselves.
 - When the shape of the stored room changes, raise `DOCUMENT_VERSION` in `worker/games/gomoku/document.ts` and let `parseDocument` convert the documents of every older version. Add a room in the new shape to `document.test.ts` and keep the older ones there as they are. A room that cannot be opened holds on to its players, who then get into no other room either. A release also cannot open what a newer one has stored, so name in the commit message how far back a rollback is still safe.
 - The tables of the lobby in `worker/lobby/store.ts` are only created where they are missing. A changed column needs its own statement for the tables that exist.
-- Add a new entry to `migrations` in `wrangler.jsonc` for a new, renamed or deleted Durable Object class, and never edit one that has been deployed.
+- Declare every Durable Object class under `exports` in `wrangler.jsonc`. To rename or delete one that has been deployed, give its entry the matching `state` and never just remove it. Deleting a class deletes its data for good.
 
 ### HTTP and WebSocket Protocol
 

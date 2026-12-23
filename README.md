@@ -44,7 +44,7 @@ or Firefox, or use a second browser profile.
 | `worker/index.ts`               | HTTP routes, origin checks, request limits, socket dispatch and the page shell    |
 | `worker/lobby/`                 | One lobby object: guest sessions, tickets, the room list and who is in which room |
 | `worker/games/gomoku/`          | One object per room. `rules.ts` contains the game rules as pure functions         |
-| `wrangler.jsonc`                | Bindings, Durable Object migrations and the three environments                    |
+| `wrangler.jsonc`                | Bindings, Durable Object classes and the three environments                       |
 
 1. Registering a nickname starts a guest session, kept in an HTTP-only cookie.
 2. For every connection, the client requests a ticket that is valid once and for 30 seconds, opens
@@ -175,7 +175,8 @@ Name a version that has proved itself. Without an id, Wrangler takes the one bef
 which may have the same fault. A rollback replaces the code and the client but not the stored rooms
 and sessions, and that limits how far back you can go:
 
-- Cloudflare refuses to cross a change of the `migrations` in `wrangler.jsonc`.
+- Cloudflare refuses to go back past a release that has added, renamed or deleted a Durable Object
+  class, see `exports` in `wrangler.jsonc`.
 - A release cannot open rooms that were stored with a newer `DOCUMENT_VERSION` than its own, see
   `worker/games/gomoku/document.ts`. They stay stored until a release that knows them is back. Until
   then, their players get into no other room, unless they sign out and register again.

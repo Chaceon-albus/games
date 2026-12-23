@@ -17,7 +17,10 @@
     "run_worker_first": ["/api/*", "/ws/*"]
   },
 
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GomokuLobby", "GomokuRoom"] }],
+  "exports": {
+    "GomokuLobby": { "type": "durable-object", "storage": "sqlite" },
+    "GomokuRoom": { "type": "durable-object", "storage": "sqlite" }
+  },
 
   // Bindings and vars are not inherited, so every environment repeats them. Rate limit namespace
   // ids are unique across the whole Cloudflare account.
