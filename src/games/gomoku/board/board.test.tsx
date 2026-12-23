@@ -34,11 +34,22 @@ function renderBoard(points: Coord[], props: Partial<ComponentProps<typeof Board
     update: (...args: Parameters<typeof boardWith>) => rerender(boardWith(...args)),
     stones: () => Array.from(container.querySelectorAll('.stone')),
     picture: () => container.querySelector('.board-picture'),
-    light: () => container.querySelector('.winning-light')
+    light: () => container.querySelector('.winning-light'),
+    aim: () => {
+      const { style, dataset } = container.querySelector<HTMLElement>('.board-aim')!
+      const [row, col] = ['--row', '--col'].map(name => Number(style.getPropertyValue(name)))
+      return { at: at(row, col), isShown: 'shown' in dataset, isGliding: 'gliding' in dataset }
+    }
   }
 }
 
 const cell = (name: string | RegExp) => screen.getByRole('button', { name })
+
+/** Unlike `user.hover`, this names the other element as browsers do, so React knows what was left. */
+function moveMouse(from: Element, to: Element) {
+  fireEvent.pointerOut(from, { relatedTarget: to, pointerType: 'mouse' })
+  fireEvent.pointerOver(to, { relatedTarget: from, pointerType: 'mouse' })
+}
 
 describe('Board', () => {
   it('names every point the way players do', () => {
@@ -165,6 +176,50 @@ describe('Board', () => {
     const { user, onChoose } = renderBoard([])
     await user.click(cell('L4，空'))
     expect(onChoose).toHaveBeenCalledExactlyOnceWith(at(11, 11))
+  })
+
+  it('frames the point at the mouse and glides along with it', () => {
+    const { aim } = renderBoard([])
+    expect(aim().isShown).toBe(false)
+
+    moveMouse(document.body, cell('L4，空'))
+    expect(aim()).toEqual({ at: at(11, 11), isShown: true, isGliding: false })
+    moveMouse(cell('L4，空'), cell('M4，空'))
+    expect(aim()).toEqual({ at: at(11, 12), isShown: true, isGliding: true })
+
+    // Off the board and back at another point
+    moveMouse(cell('M4，空'), document.body)
+    expect(aim()).toMatchObject({ at: at(11, 12), isShown: false })
+    moveMouse(document.body, cell('A1，空'))
+    expect(aim()).toEqual({ at: at(14, 0), isShown: true, isGliding: false })
+  })
+
+  it('frames a point only while it takes a stone', () => {
+    const { aim, update } = renderBoard([at(7, 7)])
+    moveMouse(document.body, cell(/^H8/))
+    expect(aim().isShown).toBe(false)
+    moveMouse(cell(/^H8/), cell('I8，空'))
+    expect(aim()).toEqual({ at: at(7, 8), isShown: true, isGliding: true })
+
+    // The mouse rests there while the opponent has the turn.
+    update([at(7, 7)], { playColor: null })
+    expect(aim().isShown).toBe(false)
+    update([at(7, 7), at(6, 6)], {})
+    expect(aim()).toMatchObject({ at: at(7, 8), isShown: true })
+  })
+
+  it('frames nothing for a finger, but the mouse again once it moves', async () => {
+    const { user, aim, onChoose } = renderBoard([])
+    moveMouse(document.body, cell('H8，空'))
+
+    await user.pointer({ keys: '[TouchA>]', target: cell('L4，空') })
+    expect(aim().isShown).toBe(false)
+    await user.pointer({ keys: '[/TouchA]', target: cell('L4，空') })
+    expect(onChoose).toHaveBeenCalledExactlyOnceWith(at(11, 11))
+    expect(aim().isShown).toBe(false)
+
+    fireEvent.pointerMove(cell('H8，空'), { pointerType: 'mouse' })
+    expect(aim()).toEqual({ at: at(7, 7), isShown: true, isGliding: false })
   })
 
   it('is one stop in the tab order and moves with the arrow keys', async () => {

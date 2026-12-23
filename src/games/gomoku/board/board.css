@@ -122,6 +122,42 @@
 
 /* Input */
 
+/*
+ * The frame around the point at the mouse, into which a stone just fits. It glides from one point to
+ * the next, but where the mouse comes onto the board, it appears on the spot.
+ */
+.board-aim {
+  position: absolute;
+  top: calc(var(--cell) * var(--rim));
+  left: calc(var(--cell) * var(--rim));
+  width: var(--cell);
+  height: var(--cell);
+  opacity: 0;
+  /* In shares of its own size, so that it does not glide when the board changes its size. */
+  translate: calc(100% * var(--col)) calc(100% * var(--row));
+  transition: opacity 150ms ease-out;
+}
+.board-aim::before {
+  --corner: calc(var(--cell) * 0.22);
+
+  position: absolute;
+  inset: 1px;
+  border: 2px solid var(--board-focus);
+  border-radius: 12%;
+  /* A tile that shows its first corner only. It repeats just before the end, which leaves all four. */
+  mask-image: conic-gradient(from 270deg at var(--corner) var(--corner), #000 90deg, transparent 0);
+  mask-size: calc(100% - var(--corner)) calc(100% - var(--corner));
+  content: '';
+}
+.board-aim[data-gliding] {
+  transition:
+    opacity 150ms ease-out,
+    translate 150ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+.board-aim[data-shown] {
+  opacity: 0.7;
+}
+
 .board-cells {
   position: absolute;
   inset: calc(var(--cell) * var(--rim));
@@ -141,36 +177,4 @@
   outline: 2px solid var(--board-focus);
   outline-offset: -1px;
   border-radius: 3px;
-}
-
-/* The stone under the pointer is pure CSS, so that moving across the board renders nothing. A point
-   that has been chosen already shows one. */
-.board-cell:not([aria-disabled='true'], [data-draft])::before {
-  position: absolute;
-  inset: 4%;
-  border-radius: 50%;
-  background: radial-gradient(
-    64% 64% at 42% 39%,
-    var(--stone-black-lit),
-    var(--stone-black) 50%,
-    var(--stone-black-edge)
-  );
-  opacity: 0;
-  content: '';
-}
-.board-cells[data-play-color='white'] .board-cell::before {
-  background: radial-gradient(
-    64% 64% at 42% 39%,
-    var(--stone-white-lit),
-    var(--stone-white) 50%,
-    var(--stone-white-edge)
-  );
-}
-.board-cell:focus-visible::before {
-  opacity: 0.45;
-}
-@media (hover: hover) {
-  .board-cell:hover::before {
-    opacity: 0.45;
-  }
 }

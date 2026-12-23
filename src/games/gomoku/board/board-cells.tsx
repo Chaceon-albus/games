@@ -4,9 +4,12 @@ import {
   memo,
   useId,
   useState,
+  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
   type Ref
 } from 'react'
 import { coordName, isSameCoord, STONE_NAMES } from './coordinates'
@@ -47,6 +50,8 @@ export function BoardCells({
   const [tabStop, setTabStop] = useState(CENTRE)
   const hintId = useId()
 
+  const isPlayable = ({ row, col }: Coord) => playColor !== null && board[row][col] === null
+
   const labelOf = (coord: Coord) => {
     const stone = board[coord.row][coord.col]
     const parts = [coordName(coord), stone ? STONE_NAMES[stone] : '空']
@@ -59,7 +64,7 @@ export function BoardCells({
 
   const handleClick = (event: MouseEvent) => {
     const coord = coordOf(event.target)
-    if (coord && playColor && !board[coord.row][coord.col]) onChoose(coord)
+    if (coord && isPlayable(coord)) onChoose(coord)
   }
 
   const handleFocus = (event: FocusEvent) => {
@@ -82,34 +87,74 @@ export function BoardCells({
       <p id={hintId} className="sr-only">
         方向键移动，Home 和 End 跳到行首和行尾，回车或空格落子
       </p>
-      <div
-        ref={gridRef}
-        role="grid"
-        aria-label="棋盘"
-        aria-describedby={hintId}
-        className="board-cells"
-        data-play-color={playColor ?? undefined}
-        onClick={handleClick}
-        onFocus={handleFocus}
-        onKeyDown={handleKeyDown}
-      >
-        {INDEXES.map(row => (
-          <div key={row} role="row" className="contents">
-            {INDEXES.map(col => (
-              <Cell
-                key={col}
-                row={row}
-                col={col}
-                label={labelOf({ row, col })}
-                isPlayable={playColor !== null && board[row][col] === null}
-                isDraft={isSameCoord(draft, { row, col })}
-                isTabStop={tabStop.row === row && tabStop.col === col}
-              />
-            ))}
-          </div>
-        ))}
-      </div>
+      <Aim isPlayable={isPlayable}>
+        <div
+          ref={gridRef}
+          role="grid"
+          aria-label="棋盘"
+          aria-describedby={hintId}
+          className="board-cells"
+          onClick={handleClick}
+          onFocus={handleFocus}
+          onKeyDown={handleKeyDown}
+        >
+          {INDEXES.map(row => (
+            <div key={row} role="row" className="contents">
+              {INDEXES.map(col => (
+                <Cell
+                  key={col}
+                  row={row}
+                  col={col}
+                  label={labelOf({ row, col })}
+                  isPlayable={isPlayable({ row, col })}
+                  isTabStop={tabStop.row === row && tabStop.col === col}
+                />
+              ))}
+            </div>
+          ))}
+        </div>
+      </Aim>
     </>
+  )
+}
+
+interface AimProps {
+  isPlayable: (coord: Coord) => boolean
+  children: ReactNode
+}
+
+/**
+ * Frames the point at the mouse and glides along with it. It keeps that point to itself, so that the
+ * cells do not render when the mouse moves.
+ */
+function Aim({ isPlayable, children }: AimProps) {
+  const [aim, setAim] = useState({ at: CENTRE, isInside: false, isGliding: false })
+
+  const leave = () => setAim(last => (last.isInside ? { ...last, isInside: false } : last))
+
+  const follow = (event: PointerEvent) => {
+    // A finger hides the point that it touches, and it is gone as soon as it is lifted.
+    const at = event.pointerType === 'touch' ? null : coordOf(event.target)
+    if (!at) return leave()
+    setAim(last => {
+      if (last.isInside && isSameCoord(last.at, at)) return last
+      return { at, isInside: true, isGliding: last.isInside }
+    })
+  }
+
+  return (
+    // The board can also scroll under a mouse that rests, and after a finger, the mouse can move on
+    // without coming to another point.
+    <div className="contents" onPointerOver={follow} onPointerMove={follow} onPointerLeave={leave}>
+      <div
+        aria-hidden
+        className="board-aim"
+        data-shown={(aim.isInside && isPlayable(aim.at)) || undefined}
+        data-gliding={aim.isGliding || undefined}
+        style={{ '--row': aim.at.row, '--col': aim.at.col } as CSSProperties}
+      />
+      {children}
+    </div>
   )
 }
 
@@ -118,9 +163,8 @@ const Cell = memo(function Cell({
   col,
   label,
   isPlayable,
-  isDraft,
   isTabStop
-}: Coord & { label: string; isPlayable: boolean; isDraft: boolean; isTabStop: boolean }) {
+}: Coord & { label: string; isPlayable: boolean; isTabStop: boolean }) {
   return (
     <div role="gridcell" className="contents">
       <button
@@ -129,7 +173,6 @@ const Cell = memo(function Cell({
         data-cell={`${row} ${col}`}
         aria-label={label}
         aria-disabled={!isPlayable}
-        data-draft={isDraft || undefined}
         tabIndex={isTabStop ? 0 : -1}
       />
     </div>
