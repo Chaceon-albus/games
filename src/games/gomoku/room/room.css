@@ -165,7 +165,8 @@
   @container room (width >= 35rem) {
     .room-layout {
       --board-radius: 0.375rem;
-      --board-space: min(100svh - 0.5rem, 100cqw - 17rem);
+      /* However large the board gets, the two players still fit side by side in the other column. */
+      --board-space: min(100svh - 0.5rem, 100cqw - 2 * var(--seat-width) - 2rem);
       --bowl-size: 2.25rem;
       --badge: 1.125rem;
       --seal-size: 1.25rem;
