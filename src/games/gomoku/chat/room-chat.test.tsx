@@ -346,6 +346,14 @@ describe('chat on a small screen', () => {
     expect(chatBar()).toHaveAccessibleName('聊天')
   })
 
+  it('says how many people watch, but only when there are any', () => {
+    const { updateRoom } = renderGomoku(inRoom(room))
+    updateRoom({ spectators: [player('小蓝'), player('阿青')] })
+    expect(chatBar()).toHaveAccessibleName('聊天，2 人观战')
+    updateRoom({ spectators: [] })
+    expect(chatBar()).toHaveAccessibleName('聊天')
+  })
+
   it('still counts after the oldest messages have been dropped', () => {
     const { update } = renderGomoku(inRoom(room, { chat: HISTORY }))
     update({ chat: Array.from({ length: 200 }, () => chatMessage(RIVAL, '刷屏')) })
@@ -381,7 +389,7 @@ describe('chat on a small screen', () => {
     const { user, updateRoom } = renderGomoku(inRoom(matchRoom([{ row: 7, col: 7 }])))
     await user.click(chatBar())
     const sheet = screen.getByRole('dialog', { name: '聊天' })
-    expect(sheet).toHaveTextContent('等待【小红】落子')
+    expect(sheet).toHaveTextContent('等待对方落子')
 
     const { history, turn } = matchRoom([
       { row: 7, col: 7 },

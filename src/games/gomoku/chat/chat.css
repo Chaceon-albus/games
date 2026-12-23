@@ -1,0 +1,44 @@
+/* Where the chat has no room beside the board, it comes up over it. */
+.room-chat-sheet {
+  position: fixed;
+  z-index: 50;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  /* With enlarged text, it takes up nearly the whole height. */
+  height: min(max(75dvh, 18rem), 100dvh - 1rem, 36rem);
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  border-radius: 0.875rem 0.875rem 0 0;
+  outline: none;
+}
+
+/* What others say stands out a little from what is behind it: the page or, in the sheet, a card. */
+.chat-bubble-other {
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+.room-chat-sheet .chat-bubble-other {
+  background: var(--background);
+}
+
+.chat-log {
+  /* In a low window, the messages need that room themselves. */
+  --margin: min(0.75rem, 2dvh);
+
+  padding-block: var(--margin);
+  /* The log holds the place of a reader by itself, because Safari does not do it. */
+  overflow-anchor: none;
+}
+/* Messages fade out at the top instead of being cut off. The focus ring stays whole. */
+.chat-log:not(:focus-visible) {
+  mask-image: linear-gradient(transparent, #000 var(--margin));
+}
+
+/* The way back to the end. In a low window, it must not cover the only message in view. */
+.chat-log-end {
+  bottom: min(0.5rem, 5%);
+  max-height: 40%;
+}

@@ -4,8 +4,8 @@ import { useGomokuClient } from '../client/react'
 
 /**
  * Keeps the keyboard in the game when the stage changes and the focused button goes with it. During a
- * match the focus moves to the board, otherwise to the button that comes first now. A focus that is
- * anywhere else is left alone.
+ * match the focus moves to the board, otherwise to the action that comes first now. Whatever holds
+ * such buttons takes the focusProps. A focus that is anywhere else is left alone.
  */
 export function useActionFocus(gridRef: RefObject<HTMLElement | null>) {
   const client = useGomokuClient()
@@ -27,8 +27,7 @@ export function useActionFocus(gridRef: RefObject<HTMLElement | null>) {
     moveFocusOn()
   })
 
-  const rowProps = {
-    ref: rowRef,
+  const focusProps = {
     onFocus: (event: FocusEvent<HTMLElement>) => {
       focusedRef.current = event.target
     },
@@ -37,5 +36,7 @@ export function useActionFocus(gridRef: RefObject<HTMLElement | null>) {
       if (document.activeElement !== event.target) focusedRef.current = null
     }
   }
-  return { rowProps, moveFocusOn }
+  return { rowRef, focusProps, moveFocusOn }
 }
+
+export type ActionFocus = ReturnType<typeof useActionFocus>

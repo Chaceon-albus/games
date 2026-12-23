@@ -1,21 +1,21 @@
 import type { RoomConfig } from '@shared/gomoku/protocol'
 import { Settings2 } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
-import { IconButton } from '@/components/ui/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { useGomokuClient } from '../client/react'
 import { reportFailure } from '../errors'
 import { useConfirmMoves, useSoundPreference } from '../preferences'
 import { useIsBlocked } from '../use-can-act'
+import { HeaderButton } from './header-button'
 
 export function RoomSettings({ config, isHost }: { config: RoomConfig; isHost: boolean }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <IconButton label="设置">
+        <HeaderButton label="设置" text="设置">
           <Settings2 />
-        </IconButton>
+        </HeaderButton>
       </PopoverTrigger>
       <PopoverContent aria-label="设置" className="space-y-5">
         <Section title="房间设置">
@@ -44,10 +44,10 @@ function HostSettings({ config }: { config: RoomConfig }) {
         onChange={autoJoinSpectator => change({ autoJoinSpectator })}
       />
       <SwitchRow
-        label="禁用聊天区"
-        isOn={config.disableChat}
+        label="允许聊天"
+        isOn={!config.disableChat}
         isBlocked={isBlocked}
-        onChange={disableChat => change({ disableChat })}
+        onChange={isAllowed => change({ disableChat: !isAllowed })}
       />
       <SwitchRow
         label="随机执子分配"
@@ -63,7 +63,7 @@ function HostSettings({ config }: { config: RoomConfig }) {
 function CurrentSettings({ config }: { config: RoomConfig }) {
   const rows = [
     ['观战自动补位', config.autoJoinSpectator ? '开启' : '关闭'],
-    ['聊天区', config.disableChat ? '禁用' : '启用'],
+    ['允许聊天', config.disableChat ? '关闭' : '开启'],
     ['执子分配', config.colorMode === 'random' ? '随机分配' : '黑白轮换']
   ]
   return (

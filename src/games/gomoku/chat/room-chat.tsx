@@ -1,11 +1,12 @@
 import type { PlayerView } from '@shared/gomoku/protocol'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useGomokuState } from '../client/react'
 import { Spectators } from '../room/spectators'
 import { ChatComposer } from './chat-composer'
 import { ChatLog } from './chat-log'
 import { ChatSheet } from './chat-sheet'
 import { useUnreadCount } from './use-unread-count'
+import './chat.css'
 
 interface RoomChatProps {
   selfId: string
@@ -21,10 +22,11 @@ export function RoomChat({ selfId, spectators, playTitle, isInline }: RoomChatPr
   const unreadCount = useUnreadCount(messages, selfId, isInline || isOpen)
   // Kept here, because the sheet can close and open again before the server has answered.
   const [draft, setDraft] = useState('')
+  const headingId = useId()
 
-  const content = (
+  const audience = <Spectators spectators={spectators} selfId={selfId} />
+  const conversation = (
     <>
-      <Spectators spectators={spectators} selfId={selfId} />
       <ChatLog messages={messages} selfId={selfId} />
       <ChatComposer draft={draft} setDraft={setDraft} />
     </>
@@ -32,8 +34,14 @@ export function RoomChat({ selfId, spectators, playTitle, isInline }: RoomChatPr
 
   if (isInline) {
     return (
-      <section aria-label="聊天" className="room-chat">
-        {content}
+      <section aria-labelledby={headingId} className="room-chat">
+        <div className="flex h-11 shrink-0 items-center justify-between pr-2 pl-4">
+          <h2 id={headingId} className="text-xs font-medium text-muted-foreground">
+            聊天
+          </h2>
+          {audience}
+        </div>
+        {conversation}
       </section>
     )
   }
@@ -43,9 +51,11 @@ export function RoomChat({ selfId, spectators, playTitle, isInline }: RoomChatPr
       onOpenChange={setIsOpen}
       lastMessage={messages.at(-1)}
       unreadCount={unreadCount}
+      spectatorCount={spectators.length}
       playTitle={playTitle}
     >
-      {content}
+      <div className="px-2">{audience}</div>
+      {conversation}
     </ChatSheet>
   )
 }

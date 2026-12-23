@@ -84,7 +84,7 @@ describe('the match', () => {
       { type: 'stone_placed', bySelf: false },
       {
         type: 'match_ended',
-        result: { winner: 'black', winnerName: '小明', outcome: 'lost', byResignation: false }
+        result: { winner: 'black', outcome: 'lost', byResignation: false }
       }
     ])
   })
@@ -93,7 +93,7 @@ describe('the match', () => {
     expect(changes(AS_OPPONENT, match, finished)).toEqual([
       {
         type: 'match_ended',
-        result: { winner: 'white', winnerName: '小刚', outcome: 'won', byResignation: true }
+        result: { winner: 'white', outcome: 'won', byResignation: true }
       }
     ])
   })

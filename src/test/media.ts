@@ -1,7 +1,7 @@
 /** The parts of a media query that a test can switch on. */
-type MediaFeature = 'min-width: 64rem' | 'pointer: coarse' | 'prefers-color-scheme: dark'
+type MediaFeature = 'width >= 64rem' | 'pointer: coarse' | 'prefers-color-scheme: dark'
 
-export const WIDE_SCREEN = 'min-width: 64rem'
+export const WIDE_SCREEN = 'width >= 64rem'
 export const TOUCH = 'pointer: coarse'
 export const DARK_SYSTEM = 'prefers-color-scheme: dark'
 

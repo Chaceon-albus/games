@@ -1,9 +1,9 @@
 import { ArrowLeft } from 'lucide-react'
 import { useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { IconButton } from '@/components/ui/icon-button'
 import { useGomokuClient, useGomokuState } from '../client/react'
 import { reportFailure } from '../errors'
+import { HeaderButton } from './header-button'
 import { useMatchConfirmation } from './use-match-confirmation'
 
 interface LeaveButtonProps {
@@ -64,9 +64,14 @@ export function LeaveButton({ roomId, matchId }: LeaveButtonProps) {
 
   return (
     <>
-      <IconButton label="离开房间" blocked={isLeaving || isHalted} onClick={handleClick}>
+      <HeaderButton
+        label="离开房间"
+        text="离开"
+        blocked={isLeaving || isHalted}
+        onClick={handleClick}
+      >
         <ArrowLeft />
-      </IconButton>
+      </HeaderButton>
       <ConfirmDialog open={isOpen} onOpenChange={setIsOpen} cancelLabel="继续对局" {...question} />
     </>
   )

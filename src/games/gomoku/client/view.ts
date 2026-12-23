@@ -24,7 +24,6 @@ export interface SeatView {
 
 export interface MatchResult {
   winner: GameWinner
-  winnerName: string | null // null for a draw
   outcome: 'won' | 'lost' | 'draw' | 'watched' // from this viewer's side, by matchPlayers and never by seat
   byResignation: boolean // a winner without a winning line
 }
@@ -123,7 +122,6 @@ function deriveResult(room: RoomStateView): MatchResult | null {
 
   return {
     winner,
-    winnerName: winner === 'draw' ? null : matchPlayers[winner].name,
     outcome,
     byResignation: winner !== 'draw' && room.winningLine.length === 0
   }

@@ -46,7 +46,7 @@ export function Stones({ stones }: { stones: PlacedStone[] }) {
   )
 }
 
-/** A small stone beside text. Without a colour it marks a seat whose colour is still open. */
+/** A small stone beside text, as large as its class says. Without a colour it marks a free seat. */
 export function StoneDisc({ color, className }: { color: StoneColor | null; className?: string }) {
   return <span aria-hidden className={cn('stone-disc', className)} data-color={color ?? 'none'} />
 }

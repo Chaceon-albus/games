@@ -41,6 +41,9 @@
 
   /* Background of whatever is waiting for this player */
   --turn: oklch(0.905 0.022 165);
+  /* The result of a match, stamped in cinnabar */
+  --seal: oklch(0.52 0.13 32);
+  --seal-foreground: oklch(0.945 0.012 90);
   --scrim: oklch(0.33 0.014 75 / 0.28);
 
   /* The grain darkens this a little. What one sees is on average as light as 0.795. */
@@ -71,6 +74,11 @@
   --stone-shadow: oklch(0.33 0.05 60 / 0.32);
   --mark-on-black: oklch(0.7 0.115 36);
   --mark-on-white: oklch(0.51 0.125 32);
+  /* Turned from a darker wood than the board, so that the white stones stand out in it */
+  --bowl-lit: oklch(0.62 0.058 58);
+  --bowl: oklch(0.5 0.055 54);
+  --bowl-dark: oklch(0.37 0.045 50);
+  --bowl-inside: oklch(0.25 0.03 50);
   /* What keeps a stone recognisable away from the board */
   --disc-black-lit: oklch(0.345 0.008 72);
   --disc-black-edge: oklch(0.2 0.008 70);
@@ -105,6 +113,8 @@
   --action-foreground: oklch(0.91 0.012 95);
 
   --turn: oklch(0.305 0.024 168);
+  --seal: oklch(0.49 0.11 32);
+  --seal-foreground: oklch(0.88 0.012 90);
   --scrim: oklch(0.16 0.007 75 / 0.5);
 
   --board: oklch(0.562 0.043 75);
@@ -131,6 +141,10 @@
   --stone-shadow: oklch(0.19 0.028 60 / 0.42);
   --mark-on-black: oklch(0.7 0.11 36);
   --mark-on-white: oklch(0.48 0.12 32);
+  --bowl-lit: oklch(0.54 0.045 60);
+  --bowl: oklch(0.435 0.042 56);
+  --bowl-dark: oklch(0.315 0.034 52);
+  --bowl-inside: oklch(0.17 0.018 50);
   --disc-black-lit: oklch(0.24 0.006 72);
   --disc-black-edge: oklch(0.15 0.006 70);
   --disc-black-rim: oklch(0.575 0.01 75);

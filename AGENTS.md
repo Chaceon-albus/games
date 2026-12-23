@@ -111,6 +111,8 @@ The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines ev
 - Resolve every URL against the origin of the page.
 - Keep the catalog page independent of game code. A game loads on demand.
 - Take colors from the theme variables in `src/index.css`. They are muted in both themes because players look at the board for a long time. Do not add pure white, pure black, strong saturation or flashing.
+- Green means go: something waits for this player, can be done next or is ready. Red marks the last move, an error or a lost connection, an irreversible confirmation and the seal on a result. Use neither as decoration.
+- Keep the match apart from the chat, and the board and its buttons in the same place in every state of a room, so that a player finds them without looking. This player always sits on the left and the opponent on the right.
 - Follow the committed Prettier configuration: no semicolons, single quotes, no trailing commas, and a 100-column print width.
 - Maintain keyboard usability, visible focus states, disabled states, responsive layouts, and meaningful alternative text when changing the UI.
 

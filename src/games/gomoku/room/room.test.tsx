@@ -11,7 +11,7 @@ import {
   SYNCED,
   waitingRoom
 } from '@/test/fake-gomoku-client'
-import { setMedia, TOUCH } from '@/test/media'
+import { setMedia, TOUCH, WIDE_SCREEN } from '@/test/media'
 import { renderGomoku } from '@/test/render-gomoku'
 import type { RoomStateView } from '@shared/gomoku/protocol'
 import type { ConnectionStatus, GomokuState } from '../client/types'
@@ -51,8 +51,13 @@ const seatedLater = finished({
 })
 
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
-/** The two lines about the state of play, found by the second one. */
-const statusWith = (detail: string) => screen.getByText(detail).closest('[role=status]')
+/** The two lines about the state of play, found by the first one. */
+const statusTitled = (title: string) =>
+  screen.getByText(title).closest<HTMLElement>('[role=status]')
+const seats = () =>
+  within(screen.getByRole('list', { name: '对局双方' }))
+    .getAllByRole('listitem')
+    .map(({ textContent }) => textContent)
 const actions = () =>
   within(screen.getByRole('group', { name: '对局操作' }))
     .queryAllByRole('button')
@@ -65,7 +70,10 @@ const refuseResignation = (client: FakeGomokuClient, room: RoomStateView) =>
     return Promise.resolve({ ok: false, code: 'STALE_STATE' })
   })
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 describe('actions of a room', () => {
   it.each<[string, RoomStateView, string[]]>([
@@ -106,7 +114,7 @@ describe('actions of a room', () => {
   it('shows a waiting spectator their place in the queue', () => {
     const room = watching(matchRoom(MOVES))
     renderGomoku(inRoom({ ...room, config: { ...room.config, autoJoinSpectator: true } }))
-    expect(screen.getByText('观战中 · 自动补位队列第 2 位')).toBeInTheDocument()
+    expect(screen.getByText('您正在观战 · 自动补位队列第 2 位')).toBeInTheDocument()
   })
 
   it('keeps the focus but does nothing while the action is under way or the connection is down', async () => {
@@ -174,7 +182,7 @@ describe('retracting', () => {
   ])('offers the opponent %s', async (label, agree) => {
     const { client, user } = renderGomoku(inRoom(matchRoom(MOVES, REQUEST)))
 
-    expect(statusWith('将撤回 I9，也可直接落子')).toHaveTextContent('【小红】请求悔棋')
+    expect(statusTitled('对方请求悔棋')).toHaveTextContent('将撤回 I9，也可直接落子')
     expect(actions()).toEqual(['拒绝', '同意悔棋'])
     await user.click(button(label))
     expect(client.calls).toEqual([['respondRetract', agree]])
@@ -189,7 +197,7 @@ describe('retracting', () => {
   it('does not tell a player who is off turn to place a stone', async () => {
     setMedia(TOUCH)
     const { client, user } = renderGomoku(inRoom(matchRoom(MOVES.slice(0, 1), REQUEST)))
-    expect(statusWith('将撤回 H8，是否同意？')).toHaveTextContent('【小红】请求悔棋')
+    expect(statusTitled('对方请求悔棋')).toHaveTextContent('将撤回 H8，是否同意？')
     await user.click(button('落子'))
     expect(client.calls).toEqual([])
   })
@@ -213,7 +221,7 @@ describe('retracting', () => {
 
 describe('state of play', () => {
   it.each<[string, RoomStateView, string, string]>([
-    ['alone', waitingRoom(), '等待对手加入', '房间号 012345'],
+    ['alone', waitingRoom(), '等待对手加入', '把房间号 012345 发给朋友即可'],
     ['an opponent', waitingRoom({ opponent: RIVAL }), '对手已就位，请准备', '您执黑，先手'],
     [
       'a ready opponent',
@@ -224,52 +232,70 @@ describe('state of play', () => {
     [
       'being ready first',
       waitingRoom({ host: { ...ME, isReady: true }, opponent: RIVAL }),
-      '等待【小红】准备',
+      '等待对方准备',
       '您执黑，先手'
     ],
     ['the first move', matchRoom([]), '轮到您落子', '您执黑，先手'],
-    ['the own turn', matchRoom(MOVES), '轮到您落子', '上一手：白 I9'],
-    ['the other turn', matchRoom(MOVES.slice(0, 1)), '等待【小红】落子', '上一手：黑 H8'],
+    ['the own turn', matchRoom(MOVES), '轮到您落子', '第 2 手白方I9'],
+    ['the other turn', matchRoom(MOVES.slice(0, 1)), '等待对方落子', '第 1 手黑方H8'],
     [
       'an opponent offline',
       matchRoom(MOVES, { opponent: { ...RIVAL, isOffline: true } }),
       '轮到您落子',
       '对方已离线，席位保留 60 秒'
     ],
-    ['a victory', finished({ winningLine: MOVES }), '恭喜获胜！', '黑方五子连珠'],
-    ['a defeat', finished({ winner: 'white' }), '惜败，请再接再厉！', '您已认输'],
+    ['a victory', finished({ winningLine: MOVES }), '恭喜获胜', '黑方五子连珠'],
+    ['a defeat', finished({ winner: 'white' }), '惜败，再接再厉', '您已认输'],
     ['a draw', finished({ winner: 'draw' }), '本局平局', '棋盘已满，双方握手言和'],
-    ['watching', watching(matchRoom([])), '等待【阿远】落子', '【阿远】执黑，先手'],
     [
-      'watching a victory',
-      watching(finished({ winningLine: MOVES })),
-      '【阿远】获胜',
-      '黑方五子连珠'
+      'an opponent who is ready for a rematch',
+      finished({ opponent: { ...RIVAL, isReady: true } }),
+      '恭喜获胜',
+      '对方认输，对手已准备'
     ],
-    ['a match of others to somebody seated after it', seatedLater, '【阿远】获胜', '白方认输']
+    [
+      'being ready for a rematch first',
+      finished({ host: { ...ME, isReady: true } }),
+      '恭喜获胜',
+      '对方认输，等待对方准备'
+    ],
+    [
+      'an opponent who has left after the match',
+      finished({ opponent: null }),
+      '恭喜获胜',
+      '对方认输，等待对手加入'
+    ],
+    ['watching', watching(matchRoom([])), '轮到黑方落子', '【阿远】执黑，先手'],
+    [
+      'watching while a player is offline',
+      watching(matchRoom([], { opponent: { ...RIVAL, isOffline: true } })),
+      '轮到黑方落子',
+      '白方已离线，席位保留 60 秒'
+    ],
+    [
+      'watching while a player without a colour is offline',
+      watching(
+        waitingRoom({
+          opponent: { ...RIVAL, isOffline: true },
+          config: { autoJoinSpectator: true, disableChat: false, colorMode: 'random' }
+        })
+      ),
+      '等待双方准备',
+      '有玩家已离线，席位保留 60 秒'
+    ],
+    ['watching a victory', watching(finished({ winningLine: MOVES })), '黑方获胜', '黑方五子连珠'],
+    ['a match of others to somebody seated after it', seatedLater, '黑方获胜', '白方认输']
   ])('describes %s', (_, room, title, detail) => {
     renderGomoku(inRoom(room))
-    expect(statusWith(detail)).toHaveTextContent(title + detail)
+    expect(statusTitled(title)).toHaveTextContent(title + detail)
   })
 
-  it('lists this player first and says who is who', () => {
-    renderGomoku(
-      inRoom(
-        matchRoom(MOVES, {
-          host: { ...RIVAL, isReady: true },
-          opponent: { ...ME, isReady: true, isOffline: false },
-          hostColor: 'black',
-          matchPlayers: {
-            black: { id: RIVAL.id, name: RIVAL.name },
-            white: { id: ME.id, name: ME.name }
-          },
-          self: { playerId: ME.id, role: 'opponent', color: 'white' }
-        })
-      )
-    )
-    const seats = within(screen.getByRole('list', { name: '对局双方' })).getAllByRole('listitem')
-    expect(seats[0]).toHaveTextContent('小明我执白')
-    expect(seats[1]).toHaveTextContent('小红执黑 · 落子中 · 房主')
+  it('shows the stone of the last move next to its name', () => {
+    const { updateRoom } = renderGomoku(inRoom(matchRoom(MOVES.slice(0, 1))))
+    const stone = () => statusTitled('等待对方落子')?.querySelector('[data-color]')
+    expect(stone()).toHaveAttribute('data-color', 'black')
+    updateRoom({ history: matchRoom(MOVES).history, turn: 'white' })
+    expect(stone()).toHaveAttribute('data-color', 'white')
   })
 
   it('calls the player back from another tab', () => {
@@ -280,6 +306,25 @@ describe('state of play', () => {
 
     updateRoom({ history: matchRoom(MOVES).history, turn: 'black' })
     expect(document.title).toBe('轮到您落子 · 五子棋')
+  })
+
+  it.each([
+    ['match', waitingRoom({ opponent: RIVAL })],
+    ['rematch', finished()]
+  ])('calls the player when the opponent only waits for them to start a %s', (_, room) => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    const { updateRoom } = renderGomoku(inRoom(room))
+    const page = screen.getByRole('main')
+    expect(document.title).toBe('五子棋')
+    expect(page).not.toHaveAttribute('data-needs-player')
+
+    updateRoom({ opponent: { ...RIVAL, isReady: true } })
+    expect(document.title).toBe('对手已准备，等您开局 · 五子棋')
+    expect(page).toHaveAttribute('data-needs-player')
+
+    updateRoom({ host: { ...ME, isReady: true }, opponent: RIVAL })
+    expect(document.title).toBe('五子棋')
+    expect(page).not.toHaveAttribute('data-needs-player')
   })
 })
 
@@ -293,7 +338,7 @@ describe('the end of a match on the board', () => {
       client.setRoom(won)
       client.emit({
         type: 'match_ended',
-        result: { winner: 'black', winnerName: ME.name, outcome: 'won', byResignation: false }
+        result: { winner: 'black', outcome: 'won', byResignation: false }
       })
     })
     expect(picture()).not.toHaveAttribute('data-restored')
@@ -316,6 +361,60 @@ describe('the end of a match on the board', () => {
     cleanup()
     renderGomoku(inRoom(ended))
     expect(picture()).toHaveAttribute('data-restored')
+  })
+})
+
+describe('seats', () => {
+  const guest = matchRoom(MOVES, {
+    host: { ...RIVAL, isReady: true },
+    opponent: { ...ME, isReady: true },
+    matchPlayers: {
+      black: { id: RIVAL.id, name: RIVAL.name },
+      white: { id: ME.id, name: ME.name }
+    },
+    self: { playerId: ME.id, role: 'opponent', color: 'white' }
+  })
+
+  it.each<[string, RoomStateView, string[]]>([
+    ['this player first as the host', matchRoom(MOVES), ['小明我执黑 · 房主', '小红执白']],
+    ['this player first as the guest', guest, ['小明我执白', '小红执黑 · 房主']],
+    ['the host first to spectators', watching(matchRoom(MOVES)), ['阿远执黑 · 房主', '小红执白']],
+    [
+      'who is ready and who is gone',
+      waitingRoom({ host: { ...ME, isReady: true }, opponent: { ...RIVAL, isOffline: true } }),
+      ['小明我执黑 · 已准备 · 房主', '小红执白 · 已离线']
+    ],
+    [
+      'a seal on the winner only',
+      finished(),
+      ['胜小明我执黑 · 未准备 · 房主', '小红执白 · 未准备']
+    ],
+    [
+      'the same seal on both after a draw',
+      finished({ winner: 'draw' }),
+      ['和小明我执黑 · 未准备 · 房主', '和小红执白 · 未准备']
+    ],
+    [
+      'neither a colour nor a seal for somebody seated after the match',
+      seatedLater,
+      ['小明我新加入 · 未准备 · 房主', '小红执白 · 未准备']
+    ]
+  ])('show %s', (_, room, expected) => {
+    renderGomoku(inRoom(room))
+    expect(seats()).toEqual(expected)
+  })
+
+  it('copy the number of the room to bring in an opponent', async () => {
+    const { user } = renderGomoku(inRoom(waitingRoom()))
+    await user.click(button('虚位以待复制房间号'))
+    expect(await navigator.clipboard.readText()).toBe('012345')
+    expect(button('虚位以待已复制房间号')).toBeInTheDocument()
+  })
+
+  it('leave the invitation to the players', () => {
+    renderGomoku(inRoom(watching(waitingRoom())))
+    expect(seats()[1]).toBe('虚位以待还没有对手')
+    expect(screen.queryByRole('button', { name: /^虚位以待/ })).not.toBeInTheDocument()
   })
 })
 
@@ -521,6 +620,13 @@ describe('the keyboard focus', () => {
     expect(button('准备')).toHaveFocus()
   })
 
+  it('goes to the first button when somebody follows the invitation', () => {
+    const { updateRoom } = renderGomoku(inRoom(waitingRoom()))
+    focusOn(/^虚位以待/)
+    updateRoom({ opponent: RIVAL })
+    expect(button('准备')).toHaveFocus()
+  })
+
   it('goes to the board when no button is left', () => {
     const { updateRoom } = renderGomoku(inRoom(watching(waitingRoom())))
     focusOn('加入对局')
@@ -579,7 +685,7 @@ describe('settings', () => {
     const { client, user } = await open(waitingRoom())
 
     await user.click(screen.getByRole('switch', { name: '观战自动补位' }))
-    await user.click(screen.getByRole('switch', { name: '禁用聊天区' }))
+    await user.click(screen.getByRole('switch', { name: '允许聊天' }))
     await user.click(screen.getByRole('switch', { name: '随机执子分配' }))
     expect(client.calls).toEqual([
       ['configureRoom', { autoJoinSpectator: true }],
@@ -588,9 +694,21 @@ describe('settings', () => {
     ])
   })
 
+  it('has the chat switched on unless the host has disabled it', async () => {
+    const { client, user, updateRoom } = await open(waitingRoom())
+    const chat = screen.getByRole('switch', { name: '允许聊天' })
+    expect(chat).toBeChecked()
+
+    updateRoom({ config: { ...waitingRoom().config, disableChat: true } })
+    expect(chat).not.toBeChecked()
+    await user.click(chat)
+    expect(client.calls).toEqual([['configureRoom', { disableChat: false }]])
+  })
+
   it('shows everyone else what the host has chosen', async () => {
     await open(watching(waitingRoom()))
     expect(screen.getByText('执子分配').parentElement).toHaveTextContent('黑白轮换')
+    expect(screen.getByText('允许聊天').parentElement).toHaveTextContent('开启')
     expect(screen.getAllByRole('switch').map(({ ariaLabel }) => ariaLabel)).toEqual([
       '落子确认',
       '落子音效'
@@ -607,12 +725,20 @@ describe('spectators', () => {
       })
     )
     await user.click(button(/^聊天/))
-    await user.click(button(/观战 3 人/))
+    await user.click(button('3 人观战'))
     const list = screen.getByRole('dialog', { name: '观战名单' })
     expect(
       within(list)
         .getAllByRole('listitem')
         .map(item => item.textContent)
     ).toEqual(['小蓝离线', '小明我', '阿青'])
+  })
+
+  it('are not mentioned while nobody watches', () => {
+    setMedia(WIDE_SCREEN)
+    const { updateRoom } = renderGomoku(inRoom(matchRoom(MOVES)))
+    expect(screen.queryByText(/人观战/)).not.toBeInTheDocument()
+    updateRoom({ spectators: [player('小蓝')] })
+    expect(button('1 人观战')).toBeInTheDocument()
   })
 })

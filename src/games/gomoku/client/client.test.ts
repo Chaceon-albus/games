@@ -1524,7 +1524,7 @@ describe('frames from the server', () => {
       { type: 'stone_placed', bySelf: false },
       {
         type: 'match_ended',
-        result: { winner: 'white', winnerName: '小明', outcome: 'lost', byResignation: true }
+        result: { winner: 'white', outcome: 'lost', byResignation: true }
       }
     ])
   })

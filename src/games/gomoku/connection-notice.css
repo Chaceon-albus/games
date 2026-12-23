@@ -1,0 +1,29 @@
+.connection-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.connection-notice-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.5rem 0 1rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  gap: 0 0.5rem;
+  text-align: center;
+}
+/* The button goes below the text rather than leaving it less than this. */
+.connection-notice-bar > span {
+  flex: 1 1 9em;
+  text-wrap: balance;
+}
+.connection-notice-bar[data-brief] {
+  animation: appear 150ms 600ms both;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}

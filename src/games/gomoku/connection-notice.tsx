@@ -1,6 +1,7 @@
 import { cn } from '@/lib/utils'
 import { useGomokuClient, useGomokuState } from './client/react'
 import type { ConnectionState, GomokuClient } from './client/types'
+import './connection-notice.css'
 
 interface Action {
   label: string
@@ -27,7 +28,7 @@ const NOTICES: Record<ConnectionState['status'], Notice | null> = {
   connecting: { text: '正在连接…', isBrief: true },
   waiting: WAITING_NOTICE,
   replaced: {
-    text: '您已在另一个页面打开游戏，本页已暂停',
+    text: '已在其他页面打开，本页已暂停',
     action: { label: '在此页继续', run: resume }
   },
   outdated: {
@@ -36,12 +37,22 @@ const NOTICES: Record<ConnectionState['status'], Notice | null> = {
   }
 }
 
+/** A departure goes on without a connection. The notice can cover the line that tells of it. */
+const LEAVING_NOTICES: typeof NOTICES = {
+  ...NOTICES,
+  connecting: null,
+  waiting: { ...WAITING_NOTICE, text: '正在离开房间，重新连接后完成' }
+}
+
 /**
  * One slim bar while the connection is not healthy. The layout keeps its place free, so it moves
  * nothing when it appears.
  */
 export function ConnectionNotice({ className }: { className?: string }) {
-  const notice = useGomokuState(state => NOTICES[state.connection.status])
+  const notice = useGomokuState(({ connection, pendingActions }) => {
+    const notices = pendingActions.has('leave_room') ? LEAVING_NOTICES : NOTICES
+    return notices[connection.status]
+  })
 
   return (
     <div role="status" className={cn('connection-notice', className)}>

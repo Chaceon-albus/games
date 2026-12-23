@@ -4,7 +4,7 @@ import { inRoom, matchRoom, ME, player, RIVAL, waitingRoom } from '@/test/fake-g
 import { setMedia, TOUCH, WIDE_SCREEN } from '@/test/media'
 import { renderGomoku } from '@/test/render-gomoku'
 import type { ClientAction, RoomStateView } from '@shared/gomoku/protocol'
-import type { ConnectionState } from './client/types'
+import type { ConnectionState, GomokuState } from './client/types'
 import * as sound from './sound'
 
 // The connection is synced unless a test says otherwise. For a departure through the lobby that means
@@ -18,7 +18,8 @@ const MY_TURN = matchRoom([
   { row: 7, col: 7 },
   { row: 6, col: 8 }
 ])
-const ASKED_TO_RETRACT = { ...MY_TURN, retractPending: true, retractRequesterName: RIVAL.name }
+const RETRACT_REQUEST = { retractPending: true, retractRequesterName: RIVAL.name }
+const ASKED_TO_RETRACT = { ...MY_TURN, ...RETRACT_REQUEST }
 const FREE_SEAT: RoomStateView = waitingRoom({
   host: player('阿远'),
   spectators: [ME],
@@ -90,12 +91,12 @@ describe.each([
   it('blocks the settings of the room', async () => {
     const { client, user, update } = renderGomoku(inRoom(MY_TURN, underWay))
     await user.click(button('设置'))
-    const mute = screen.getByRole('switch', { name: '禁用聊天区' })
-    await user.click(mute)
+    const chat = screen.getByRole('switch', { name: '允许聊天' })
+    await user.click(chat)
     expect(client.calls).toEqual([])
 
     update(FAILED)
-    await user.click(mute)
+    await user.click(chat)
     expect(client.calls).toEqual([['configureRoom', { disableChat: true }]])
   })
 
@@ -128,24 +129,25 @@ describe('while the player is leaving', () => {
   it('says so in place of the state of play', async () => {
     const { user, update } = renderGomoku(inRoom(MY_TURN))
     const status = screen.getByText('轮到您落子').closest('[role=status]')
-    expect(status).toHaveClass('room-status-active')
+    const page = screen.getByRole('main')
+    expect(page).toHaveAttribute('data-needs-player')
 
     update(LEAVING)
     expect(status).toHaveTextContent('正在离开房间…请稍候')
-    expect(status).not.toHaveClass('room-status-active')
+    expect(page).not.toHaveAttribute('data-needs-player')
     await user.click(button('聊天'))
     expect(screen.getByRole('dialog', { name: '聊天' })).toHaveTextContent('正在离开房间…')
     await user.keyboard('{Escape}')
 
     update(FAILED)
     expect(status).toHaveTextContent('轮到您落子')
-    expect(status).toHaveClass('room-status-active')
+    expect(page).toHaveAttribute('data-needs-player')
   })
 
   it('still says what is wrong with the connection', () => {
     renderGomoku(inRoom(MY_TURN, { ...LEAVING, connection: WAITING }))
     expect(screen.getByText('正在离开房间…')).toBeInTheDocument()
-    expect(screen.getByText('连接已断开，正在自动重试')).toBeInTheDocument()
+    expect(screen.getByText('正在离开房间，重新连接后完成')).toBeInTheDocument()
     expect(button('立即重试')).toBeInTheDocument()
   })
 
@@ -159,6 +161,31 @@ describe('while the player is leaving', () => {
     update(FAILED)
     await user.click(button('离开房间'))
     expect(screen.getByRole('alertdialog', { name: '对局尚未结束' })).toBeInTheDocument()
+  })
+})
+
+describe('while the server has yet to answer', () => {
+  const awaiting = (action: ClientAction) => ({ pendingActions: new Set([action]) })
+  const PLACING = { ...awaiting('place_stone'), pendingMove: { row: 0, col: 0 } }
+  const OPPONENT_IS_READY = waitingRoom({ opponent: { ...RIVAL, isReady: true } })
+  const ASKED_OFF_TURN = matchRoom([{ row: 7, col: 7 }], RETRACT_REQUEST)
+
+  it.each<[string, RoomStateView, Partial<GomokuState>, string | null]>([
+    ['轮到您落子', MY_TURN, PLACING, null],
+    ['对手已准备，等您开局', OPPONENT_IS_READY, awaiting('toggle_ready'), null],
+    ['对方请求悔棋', ASKED_OFF_TURN, awaiting('retract_respond'), null],
+    // They can still place a stone instead.
+    ['对方请求悔棋', ASKED_TO_RETRACT, awaiting('retract_respond'), '轮到您落子']
+  ])('%s: nothing calls for what the player has done', (summons, room, underWay, remaining) => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    const { update } = renderGomoku(inRoom(room))
+    const page = screen.getByRole('main')
+    expect(document.title).toBe(`${summons} · 五子棋`)
+    expect(page).toHaveAttribute('data-needs-player')
+
+    update(underWay)
+    expect(document.title).toBe(remaining ? `${remaining} · 五子棋` : '五子棋')
+    expect(page.hasAttribute('data-needs-player')).toBe(remaining !== null)
   })
 })
 

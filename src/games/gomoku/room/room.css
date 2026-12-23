@@ -1,11 +1,17 @@
 /*
- * Three arrangements of the same elements: one column, a phone on its side, and a side panel. In each
- * of them the size of the board follows from the viewport alone. Nothing that happens in a match can
- * move or resize it.
+ * Four arrangements of the same elements: one column, a phone on its side, the board with one
+ * column beside it, and the board between its two players. In each of them the size of the board
+ * follows from the viewport alone. Nothing that happens in a match can move or resize it.
+ *
+ * An arrangement places the parts of the room and sets the variables they are drawn with. How a
+ * part looks everywhere stands in its own file, which this one has to follow.
+ *
+ * The container queries measure the width in the size of the text. An arrangement that has no room
+ * for enlarged text gives way to a narrower one.
  */
 .room {
   min-height: 100svh;
-  container-type: inline-size;
+  container: room / inline-size;
 }
 
 .room-layout {
@@ -13,7 +19,13 @@
   --board-radius: 0px;
   --board-thickness: 4px;
   --rim: 0.15;
-  --board-space: 100cqw;
+  /* In a narrow window that is wider than high, one still sees the whole board. */
+  --board-space: min(100cqw, 100svh);
+  --bowl-size: 2.75rem;
+  --halo: 0.25rem;
+  --badge: 1.1875rem;
+  --seal-size: 1.375rem;
+  --seat-width: 9rem;
 
   display: flex;
   min-height: 100svh;
@@ -34,8 +46,8 @@
   flex-grow: 1;
   justify-items: center;
   grid-template:
-    'players' auto
     '.' minmax(0, 1fr)
+    'players' auto
     'status' auto
     'board' auto
     'actions' auto
@@ -49,6 +61,40 @@
   width: auto;
   grid-area: board;
 }
+.room-players {
+  grid-area: players;
+}
+.room-chat-bar {
+  grid-area: chat;
+}
+
+.room-status {
+  display: flex;
+  height: 3.75rem;
+  flex-direction: column;
+  justify-content: center;
+  /* In pixels: on a phone, enlarged text needs the width more than the margin does. */
+  padding: 0 16px;
+  gap: 0.0625rem;
+  grid-area: status;
+  text-align: center;
+}
+.room-main[data-needs-player] .room-status-title {
+  color: var(--primary);
+}
+/* A phone with text twice as large as usual cannot show either of the lines without a break. */
+@container room (width < 14rem) {
+  .room-status {
+    height: 6.25rem;
+  }
+  .room-status-title,
+  .room-status-detail {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+    white-space: normal;
+  }
+}
 
 /* Takes the place of the state of play, which cannot change without a connection. */
 .room-notice {
@@ -61,154 +107,114 @@
   pointer-events: none;
 }
 
-.room-players {
-  display: grid;
-  padding: 0 0.5rem;
-  gap: 0.25rem 0.5rem;
-  grid-area: players;
-  /* Side by side, unless the text is enlarged */
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
-}
-.room-seat {
-  display: flex;
-  min-height: 3.5rem;
-  align-items: center;
-  padding: 0.375rem 0.5rem;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  gap: 0.5rem;
-  transition:
-    background-color 150ms,
-    border-color 150ms;
-}
-.room-seat-active {
-  border-color: color-mix(in oklab, var(--primary) 45%, var(--turn));
-  background: var(--turn);
-}
-
-.room-status {
-  display: flex;
-  height: 3.75rem;
-  flex-direction: column;
-  justify-content: center;
-  /* In pixels: on a phone, enlarged text needs the width more than the margin does. */
-  padding: 0 16px;
-  grid-area: status;
-  transition: color 150ms;
-}
-.room-status-active {
-  color: var(--primary);
-}
-
 .room-actions {
   display: flex;
   min-height: 2.75rem;
   flex-wrap: wrap;
-  padding: 0 0.5rem;
-  margin: 0.75rem 0;
+  padding: 0 0.75rem;
+  margin: 0.875rem 0 0.5rem;
   gap: 0.5rem;
   grid-area: actions;
 }
 .room-actions > button {
   height: 2.75rem;
-  flex: 1 1 5.5rem;
+  flex: 1 1 5rem;
   padding: 0 0.5rem;
 }
-
-.room-chat-bar {
-  display: flex;
-  height: 3rem;
-  align-items: center;
-  padding: 0 1rem;
-  border-top: 1px solid var(--border);
-  gap: 0.625rem;
-  grid-area: chat;
-}
-.room-chat-sheet {
-  position: fixed;
-  z-index: 50;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  display: flex;
-  height: min(75dvh, 36rem);
-  flex-direction: column;
-  border-top: 1px solid var(--border);
-  background: var(--card);
-  border-radius: 0.875rem 0.875rem 0 0;
-  outline: none;
+/* Three buttons in a row leave no room for the icons. */
+.room-actions:has([data-place]) svg {
+  display: none;
 }
 
-.connection-notice {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.connection-notice-bar {
-  display: flex;
-  align-items: center;
-  padding: 0 0.5rem 0 1rem;
-  font-size: 0.875rem;
-  gap: 0.5rem;
-}
-.connection-notice-bar[data-brief] {
-  animation: appear 150ms 600ms both;
-}
-@keyframes appear {
-  from {
-    opacity: 0;
-  }
-}
-
-/* Tablets upright: the board keeps a margin and leaves room for everything around it. */
-@media (min-width: 40rem) {
-  .room-layout {
-    --board-labels: 1.5rem;
-    --board-radius: 0.375rem;
-    --rim: 0.3;
-    --board-space: min(49rem, 100cqw - 3rem, 100svh - 18.5rem);
-  }
-  .room-main > :not(.board, .room-chat-bar) {
-    width: min(100%, 40rem);
-  }
-  .room-main > .room-actions {
-    width: min(100%, 28rem);
+/* Tablets upright: the players sit at the two corners of the board. */
+@media (orientation: portrait) and (width < 64rem) {
+  @container room (width >= 40rem) {
+    .room-layout {
+      --board-labels: 1.5rem;
+      --board-radius: 0.375rem;
+      --rim: 0.3;
+      --board-space: min(49rem, 100cqw - 3rem, 100svh - 20rem);
+      --bowl-size: 3.25rem;
+      --badge: 1.375rem;
+      --seal-size: 1.5rem;
+    }
+    .room-seat-host {
+      display: inline;
+    }
+    /* As wide as the wood, without the coordinates to the left of it */
+    .room-main > :not(.board, .room-chat-bar) {
+      width: calc(min(100%, var(--board-space)) - var(--board-labels));
+      margin-left: var(--board-labels);
+    }
+    .room-players {
+      padding: 0;
+    }
+    .room-seat {
+      padding: 0.625rem 0.25rem;
+      gap: 0.875rem;
+    }
+    .room-status {
+      height: 4.25rem;
+    }
+    .room-main > .room-actions {
+      width: min(100%, 26rem);
+    }
   }
 }
 
 /* Wide but small, such as a phone on its side: the board takes the whole height. */
-@media (orientation: landscape) and (max-height: 37.5rem),
-  (orientation: landscape) and (max-width: 63.99rem) {
-  .room-layout {
-    --board-labels: 0rem;
-    --board-radius: 0.375rem;
-    --rim: 0.15;
-    --board-space: min(100svh - 0.5rem, 100cqw - 17rem);
+@media (orientation: landscape) and (height <= 37.5rem),
+  (orientation: landscape) and (width < 64rem) {
+  @container room (width >= 35rem) {
+    .room-layout {
+      --board-radius: 0.375rem;
+      --board-space: min(100svh - 0.75rem, 100cqw - 17rem);
+      --bowl-size: 2.25rem;
+      --badge: 1.125rem;
+      --seal-size: 1.25rem;
+      --seat-width: 8.125rem;
 
-    display: grid;
-    align-content: center;
-    justify-content: center;
-    padding: 0.25rem;
-    column-gap: 0.75rem;
-    grid-template:
-      'board header' auto
-      'board players' auto
-      'board status' minmax(0, 1fr)
-      'board actions' auto
-      'board chat' auto / auto minmax(0, 28rem);
+      display: grid;
+      align-content: center;
+      justify-content: center;
+      padding: 0.25rem;
+      column-gap: 0.75rem;
+      grid-template:
+        'board header' auto
+        'board players' auto
+        'board status' minmax(0, 1fr)
+        'board actions' auto
+        'board chat' auto / auto minmax(0, 28rem);
+    }
+    .room-main {
+      display: contents;
+    }
+    .room-players {
+      padding: 0 0.25rem;
+    }
+    .room-seat {
+      padding: 0.375rem 0;
+    }
+    .room-status,
+    .room-notice {
+      height: auto;
+      min-height: 3.25rem;
+      align-self: center;
+    }
+    /* Fades in beside the board, whose shadow would otherwise end at an edge. */
+    .room-notice {
+      background: linear-gradient(90deg, transparent, var(--background) 1rem);
+    }
+    .room-actions {
+      padding: 0 0.25rem;
+    }
+    /* Three of them fit beside the board even on the smallest phone, whatever they say. */
+    .room-actions > button {
+      flex-basis: 3.5rem;
+      padding: 0 0.25rem;
+    }
   }
-  .room-main {
-    display: contents;
-  }
-  .room-main > :not(.board),
-  .room-main > .room-actions {
-    width: 100%;
-  }
-  .room-status,
-  .room-notice {
-    height: auto;
-    align-self: center;
-  }
+  /* Outside the room in the document */
   .room-chat-sheet {
     top: 0;
     left: auto;
@@ -220,16 +226,25 @@
   }
 }
 
-/* The board and one panel beside it, as high as the wood. */
-@media (min-width: 64rem) and (min-height: 37.51rem) {
+/* The board and one column beside it: the match on a card, and the chat apart from it. */
+@media (width >= 64rem) and (height > 37.5rem) {
   .room-layout {
     --panel: min(21.5rem, 45cqw);
+    --board-labels: 1.5rem;
+    --board-radius: 0.375rem;
+    --rim: 0.3;
     --board-space: min(49rem, 100svh - 7.5rem, 100cqw - var(--panel) - 4.5rem);
+    /* From the lower edge of the wood to that of the coordinates below it */
+    --below-wood: calc(var(--board-labels) - var(--board-thickness));
+    --card-shadow: 0 1px 2px color-mix(in oklab, var(--board-shade) 50%, transparent);
+    --bowl-size: 3rem;
+    --badge: 1.25rem;
+    --seal-size: 1.5rem;
+    --seat-width: 9.75rem;
   }
   .room-header {
     height: 3.5rem;
     padding: 0 1rem;
-    border-bottom: 1px solid var(--border);
   }
   .room-main {
     flex-grow: 0;
@@ -242,55 +257,45 @@
       'board players' auto
       'board status' auto
       'board actions' auto
+      'board .' 1rem
       'board chat' minmax(12rem, 1fr) / auto var(--panel);
-  }
-  .room-main > :not(.board),
-  .room-main > .room-actions {
-    width: 100%;
-  }
-
-  /* One sheet of paper behind the whole panel */
-  .room-main::before {
-    align-self: stretch;
-    border: 1px solid var(--border);
-    margin-bottom: var(--board-labels);
-    background: var(--card);
-    border-radius: var(--radius);
-    content: '';
-    grid-area: players / players / chat / players;
-    justify-self: stretch;
-  }
-  .room-players {
-    padding: 0.75rem 0.75rem 0;
-    gap: 0.25rem;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .room-seat {
-    padding: 0.375rem 0.75rem;
-    gap: 0.625rem;
   }
   .room-main > .board {
     align-self: start;
   }
+  /* The card behind the match */
+  .room-main::before {
+    border: 1px solid var(--border);
+    background: var(--card);
+    border-radius: 0.875rem;
+    box-shadow: var(--card-shadow);
+    content: '';
+    grid-area: players / players / actions / players;
+    transition: border-color 200ms;
+  }
+  .room-main[data-needs-player]::before {
+    border-color: color-mix(in oklab, var(--primary) 45%, var(--border));
+  }
+  .room-players {
+    padding: 0.625rem 0.75rem 0;
+  }
+  .room-seat {
+    padding: 0.625rem 0.375rem;
+  }
   .room-status {
-    height: 4.5rem;
-    padding: 0 1.5rem;
+    height: 4.75rem;
   }
   .room-actions {
-    min-height: 2.5rem;
-    padding: 0 0.75rem;
     margin: 0 0 0.75rem;
-  }
-  .room-actions > button {
-    height: 2.5rem;
   }
   .room-chat {
     display: flex;
     flex-direction: column;
-    /* The board alone sets the height of the panel, however long the conversation gets. */
+    /* The board alone sets the height of the column, however long the conversation gets. */
     contain: size;
-    border-top: 1px solid var(--border);
-    margin-bottom: var(--board-labels);
+    border: 1px solid var(--border);
+    margin-bottom: var(--below-wood);
+    border-radius: 0.875rem;
     grid-area: chat;
   }
   .room-notice {
@@ -305,21 +310,99 @@
 }
 
 /*
- * Without a side panel the notice covers the state of play. A departure goes on without a connection,
- * and the player has to see both, so the notice then takes the place of the second line only.
+ * The board between its two players, each on a card. Below them stand the match on this player's
+ * side and the chat on the other. A browser without subgrid stays with one column.
  */
-.room-notice-below-title {
-  position: relative;
-  top: 0.25rem;
-  height: 0;
-  align-items: flex-start;
-  align-self: center;
-}
-.room-notice-below-title > .connection-notice-bar {
-  width: 100%;
-  padding: 0 16px;
-  background: var(--background);
-}
-.room-notice-below-title button {
-  margin: -0.5rem 0;
+@supports (grid-template-columns: subgrid) {
+  @media (width >= 64rem) and (height > 37.5rem) {
+    @container room (width >= 76rem) {
+      .room-layout {
+        --side: min(15.5rem, 23cqw);
+        --board-space: min(49rem, 100svh - 7.5rem, 100cqw - 2 * var(--side) - 6.5rem);
+        --bowl-size: clamp(4.5rem, 13svh, 6.75rem);
+        --halo: 0.4375rem;
+        --badge: 1.75rem;
+        --seal-size: 2.25rem;
+      }
+      .room-main {
+        column-gap: 2rem;
+        grid-template:
+          'self board other' auto
+          '. board .' 1rem
+          'status board chat' minmax(6rem, 1fr)
+          'actions board chat' auto / minmax(var(--side), 19rem) auto minmax(var(--side), 19rem);
+      }
+      .room-main > .board {
+        /* The coordinates hang in the gap, so that the wood is as far from one side as the other. */
+        margin-left: calc(-1 * var(--board-labels));
+      }
+      .room-main::before {
+        margin-bottom: var(--below-wood);
+        grid-area: status / status / actions / status;
+      }
+
+      .room-players {
+        padding: 0;
+        column-gap: 2rem;
+        grid-area: self / self / other / other;
+        grid-template-columns: subgrid;
+      }
+      .room-seat,
+      .room-seat:last-child {
+        flex-direction: column;
+        justify-content: center;
+        padding: 1.75rem 1rem 1.125rem;
+        border: 1px solid var(--border);
+        background: var(--card);
+        border-radius: 0.875rem;
+        box-shadow: var(--card-shadow);
+        gap: 1.125rem;
+        text-align: center;
+      }
+      .room-seat:last-child {
+        grid-column: 3;
+      }
+      .room-seat-text {
+        max-width: 100%;
+      }
+      .room-seat-name,
+      .room-seat:last-child .room-seat-name {
+        justify-content: center;
+        font-size: 1.0625rem;
+      }
+      .room-seat-host {
+        display: inline;
+      }
+
+      .room-status {
+        height: auto;
+        gap: 0.375rem;
+      }
+      .room-status-title,
+      .room-status-detail {
+        overflow: visible;
+        overflow-wrap: anywhere;
+        text-wrap: balance;
+        white-space: normal;
+      }
+      .room-status-title {
+        font-size: 1.5rem;
+        line-height: 2rem;
+      }
+      .room-status-detail {
+        font-size: 1rem;
+        line-height: 1.5rem;
+      }
+
+      .room-actions {
+        margin-bottom: calc(var(--below-wood) + 0.75rem);
+      }
+      .room-actions > [data-place] {
+        flex-basis: 100%;
+      }
+      .room-actions:has([data-place]) svg {
+        display: block;
+      }
+    }
+  }
 }

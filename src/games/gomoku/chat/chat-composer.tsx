@@ -36,14 +36,22 @@ export function ChatComposer({ draft, setDraft }: ChatComposerProps) {
   }
 
   return (
-    <form className="flex items-center gap-1 border-t p-2" onSubmit={handleSubmit}>
-      <div className="relative min-w-0 grow">
-        {/* Always keeps room for the count. Otherwise the end of a pasted text would slip under it. */}
+    <form className="@container mx-3 mb-3" onSubmit={handleSubmit}>
+      <p role="status" className="sr-only">
+        {isTooLong && `消息最多 ${CHAT_MAX_LENGTH} 个字`}
+      </p>
+      {/* The frame shows the focus of the field in it. */}
+      <div
+        className={cn(
+          'flex flex-wrap items-center rounded-lg border border-button-border p-1 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-0',
+          isClosed ? 'border-dashed' : 'bg-card'
+        )}
+      >
         <input
           aria-label="聊天消息"
           aria-describedby={length >= COUNT_FROM ? countId : undefined}
           aria-invalid={isTooLong || undefined}
-          className="h-10 w-full rounded-lg bg-transparent pr-16 pl-2 text-sm -outline-offset-2 placeholder:text-muted-foreground pointer-coarse:text-base"
+          className="h-9 min-w-0 grow basis-0 bg-transparent px-2.5 text-sm outline-none placeholder:text-muted-foreground pointer-coarse:h-10 pointer-coarse:text-base"
           placeholder={isMuted ? '房间已禁用聊天' : isSpectator ? '观棋不语真君子' : '说点什么'}
           disabled={isClosed}
           autoComplete="off"
@@ -51,26 +59,29 @@ export function ChatComposer({ draft, setDraft }: ChatComposerProps) {
           value={isClosed ? '' : draft}
           onChange={event => setDraft(event.target.value)}
         />
+        {/* A narrow field has only room for it above the text. */}
         {length >= COUNT_FROM && (
-          <span
+          <p
             id={countId}
             className={cn(
-              'pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs tabular-nums',
+              'order-first basis-full px-1.5 text-right text-xs tabular-nums @3xs:order-none @3xs:basis-auto',
               isTooLong ? 'text-destructive' : 'text-muted-foreground'
             )}
           >
             {length}/{CHAT_MAX_LENGTH}
-          </span>
+          </p>
+        )}
+        {!isClosed && (
+          <IconButton
+            type="submit"
+            label="发送"
+            className="size-9 pointer-coarse:size-10"
+            blocked={isBlocked || !message || isTooLong}
+          >
+            <SendHorizontal />
+          </IconButton>
         )}
       </div>
-      <p role="status" className="sr-only">
-        {isTooLong && `消息最多 ${CHAT_MAX_LENGTH} 个字`}
-      </p>
-      {!isClosed && (
-        <IconButton type="submit" label="发送" blocked={isBlocked || !message || isTooLong}>
-          <SendHorizontal />
-        </IconButton>
-      )}
     </form>
   )
 }

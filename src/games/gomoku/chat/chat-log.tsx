@@ -108,7 +108,7 @@ export function ChatLog({ messages, selfId }: { messages: ChatMessage[]; selfId?
         role="log"
         aria-label="聊天记录"
         tabIndex={0}
-        className="flex h-full flex-col gap-2 overflow-y-auto overscroll-contain px-4 py-3 -outline-offset-2 [overflow-anchor:none]"
+        className="chat-log flex h-full flex-col gap-2 overflow-y-auto overscroll-contain px-4 -outline-offset-2"
         onScroll={handleScroll}
       >
         {messages.map((message, index) => (
@@ -123,7 +123,7 @@ export function ChatLog({ messages, selfId }: { messages: ChatMessage[]; selfId?
       {!isAtBottom && (
         <Button
           variant="outline"
-          className="absolute bottom-2 left-1/2 -translate-x-1/2 bg-popover text-xs"
+          className="chat-log-end absolute left-1/2 -translate-x-1/2 bg-popover text-xs"
           onClick={goToEnd}
         >
           <ArrowDown /> 回到最新消息
@@ -172,7 +172,7 @@ const Message = memo(function Message({ message, isOwn, startsGroup }: MessagePr
       <p
         className={cn(
           'w-fit rounded-lg px-3 py-1.5 text-sm wrap-anywhere',
-          isOwn ? 'bg-turn' : 'bg-secondary'
+          isOwn ? 'bg-secondary' : 'chat-bubble-other'
         )}
       >
         {message.text}

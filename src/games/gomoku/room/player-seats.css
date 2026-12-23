@@ -1,0 +1,152 @@
+/*
+ * The two players. For each arrangement room.css decides how large --bowl-size, --halo, --badge and
+ * --seal-size are, and that a seat needs a --seat-width.
+ */
+.room-players {
+  display: grid;
+  padding: 0 0.75rem;
+  gap: 0 0.25rem;
+  /* Side by side, unless the text is enlarged */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--seat-width)), 1fr));
+}
+.room-seat {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  padding: 0.375rem 0.25rem;
+  gap: 0.75rem;
+}
+/* The two face each other. */
+.room-seat:last-child {
+  flex-direction: row-reverse;
+  text-align: right;
+}
+
+.room-seat-bowl {
+  position: relative;
+  flex-shrink: 0;
+  width: var(--bowl-size);
+  height: var(--bowl-size);
+  isolation: isolate;
+}
+/* The bowl of whoever is to move stands in a halo. It is green while it calls for this player. */
+.room-seat-bowl::before {
+  position: absolute;
+  z-index: -1;
+  inset: calc(-1 * var(--halo));
+  border-radius: 50%;
+  content: '';
+  transition:
+    background-color 200ms,
+    box-shadow 200ms;
+}
+.room-seat[data-turn] .room-seat-bowl::before {
+  background: var(--secondary);
+  box-shadow: 0 0 0 2px var(--button-border);
+}
+.room-main[data-needs-player] .room-seat[data-turn='self'] .room-seat-bowl::before {
+  background: var(--turn);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 60%, var(--turn));
+}
+
+.room-badge {
+  position: absolute;
+  right: -4%;
+  bottom: -4%;
+  display: grid;
+  width: var(--badge);
+  height: var(--badge);
+  background: var(--action);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--card);
+  color: var(--action-foreground);
+  place-items: center;
+}
+.room-badge[data-offline] {
+  background: var(--action-danger);
+}
+.room-badge svg {
+  width: 62%;
+  height: 62%;
+  stroke-width: 2.75;
+}
+/* Across from the seal, so that the stones between them stay visible */
+.room-seal + .room-badge {
+  right: auto;
+  left: -4%;
+}
+.room-seal {
+  position: absolute;
+  top: -6%;
+  right: -10%;
+  display: grid;
+  width: var(--seal-size);
+  height: var(--seal-size);
+  background: var(--seal);
+  border-radius: 18%;
+  /* A fine line just inside the edge, as on a carved stamp */
+  box-shadow:
+    inset 0 0 0 calc(var(--seal-size) * 0.05) var(--seal),
+    inset 0 0 0 calc(var(--seal-size) * 0.085)
+      color-mix(in oklab, var(--seal-foreground) 55%, var(--seal));
+  color: var(--seal-foreground);
+  font-family: 'Kaiti SC', STKaiti, KaiTi, 'Songti SC', serif;
+  font-size: calc(var(--seal-size) * 0.68);
+  font-weight: 700;
+  line-height: 1;
+  place-items: center;
+  rotate: 6deg;
+}
+
+.room-seat-text {
+  min-width: 0;
+}
+.room-seat-name {
+  display: flex;
+  align-items: center;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  gap: 0.375rem;
+  line-height: 1.375rem;
+}
+.room-seat:last-child .room-seat-name {
+  justify-content: flex-end;
+}
+/* Shown where the line has room for it */
+.room-seat-host {
+  display: none;
+}
+
+/* A seat that nobody has taken yet. For a player it is one large button that helps to fill it. */
+.room-seat-vacant {
+  position: absolute;
+  display: grid;
+  inset: 7%;
+  border: 1.5px dashed var(--input);
+  border-radius: 50%;
+  color: var(--muted-foreground);
+  place-items: center;
+  transition:
+    border-color 150ms,
+    color 150ms;
+}
+.room-seat-vacant svg {
+  width: 38%;
+  height: 38%;
+  stroke-width: 1.5;
+}
+.room-invite {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: inherit;
+  align-items: center;
+  border-radius: var(--radius);
+  cursor: pointer;
+  gap: inherit;
+  text-align: inherit;
+}
+.room-invite:hover .room-seat-vacant {
+  border-color: var(--primary);
+  color: var(--primary);
+}

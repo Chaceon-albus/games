@@ -126,7 +126,6 @@ describe('result', () => {
     expect(view.selfColor).toBe(selfColor)
     expect(view.result).toEqual({
       winner: 'black',
-      winnerName: ming.name,
       outcome,
       byResignation: false
     })
@@ -139,7 +138,7 @@ describe('result', () => {
     )
     expect(view.host).toMatchObject({ id: gang.id, color: 'white', isSelf: true })
     expect(view.selfColor).toBe('white')
-    expect(view.result).toMatchObject({ winnerName: ming.name, outcome: 'lost' })
+    expect(view.result).toMatchObject({ winner: 'black', outcome: 'lost' })
   })
 
   it('does not count a newcomer who sat down after the match', () => {
@@ -149,7 +148,7 @@ describe('result', () => {
     expect(view.host?.color).toBe('black')
     expect(view.opponent).toMatchObject({ id: hong.id, color: null, isSelf: true })
     expect(view.selfColor).toBeNull()
-    expect(view.result).toMatchObject({ winnerName: ming.name, outcome: 'watched' })
+    expect(view.result).toMatchObject({ winner: 'black', outcome: 'watched' })
   })
 
   it.each([
@@ -160,7 +159,6 @@ describe('result', () => {
     const room = snapshot(viewer, role, { status: 'waiting', winner: 'draw' })
     expect(deriveGameView(room).result).toEqual({
       winner: 'draw',
-      winnerName: null,
       outcome,
       byResignation: false
     })
@@ -170,7 +168,6 @@ describe('result', () => {
     const room = snapshot(ming, 'host', { status: 'waiting', winner: 'white', winningLine: [] })
     expect(deriveGameView(room).result).toEqual({
       winner: 'white',
-      winnerName: gang.name,
       outcome: 'lost',
       byResignation: true
     })

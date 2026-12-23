@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@shared/gomoku/protocol'
-import { MessageCircle, X } from 'lucide-react'
+import { Eye, MessageCircle, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import type { ReactNode } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
@@ -9,6 +9,7 @@ interface ChatSheetProps {
   onOpenChange: (isOpen: boolean) => void
   lastMessage: ChatMessage | undefined
   unreadCount: number
+  spectatorCount: number
   /** The state of play stays readable while the chat covers the board. */
   playTitle: string
   children: ReactNode
@@ -20,22 +21,33 @@ export function ChatSheet({
   onOpenChange,
   lastMessage,
   unreadCount,
+  spectatorCount,
   playTitle,
   children
 }: ChatSheetProps) {
+  // The label takes the place of everything the bar shows.
+  const label = ['聊天']
+  if (unreadCount > 0) label.push(`${unreadCount} 条未读`)
+  if (spectatorCount > 0) label.push(`${spectatorCount} 人观战`)
+
   return (
     <Dialog.Root open={isOpen} onOpenChange={onOpenChange}>
       <Dialog.Trigger
-        aria-label={unreadCount > 0 ? `聊天，${unreadCount} 条未读` : '聊天'}
-        className="room-chat-bar"
+        aria-label={label.join('，')}
+        className="room-chat-bar flex h-12 items-center gap-2.5 border-t px-4 text-sm text-muted-foreground"
       >
-        <MessageCircle aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="grow truncate text-left text-sm text-muted-foreground">
+        <MessageCircle aria-hidden className="size-4 shrink-0" />
+        <span className="grow truncate text-left">
           {lastMessage ? preview(lastMessage) : '聊天'}
         </span>
         {unreadCount > 0 && (
           <span className="min-w-6 shrink-0 rounded-full bg-action px-1.5 text-center text-xs text-action-foreground">
             {unreadCount > 99 ? '99+' : unreadCount}
+          </span>
+        )}
+        {spectatorCount > 0 && (
+          <span className="flex shrink-0 items-center gap-1 tabular-nums">
+            <Eye aria-hidden className="size-4" /> {spectatorCount}
           </span>
         )}
       </Dialog.Trigger>
