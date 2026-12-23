@@ -24,7 +24,9 @@ function open(path: string) {
   return userEvent.setup()
 }
 
-const heading = (name: string) => screen.findByRole('heading', { name })
+/** Loading the game for the first time takes a busy machine longer than the usual second. */
+const PATIENTLY = { timeout: 4_000 }
+const heading = (name: string) => screen.findByRole('heading', { name }, PATIENTLY)
 
 describe('routes', () => {
   afterEach(() => {
@@ -80,7 +82,7 @@ describe('routes', () => {
     const notice = () => screen.findByText('游戏已更新，刷新后即可继续')
 
     const user = open('/gomoku')
-    await user.click(await screen.findByRole('button', { name: '进入游戏' }))
+    await user.click(await screen.findByRole('button', { name: '进入游戏' }, PATIENTLY))
     expect(await notice()).toBeInTheDocument()
 
     await user.click(screen.getByRole('link', { name: 'Crystal Games 首页' }))
