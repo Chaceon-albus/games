@@ -1,13 +1,15 @@
 import type { Move, StoneColor } from '@shared/gomoku/protocol'
-import { Fragment, useId } from 'react'
+import { Fragment, useId, type CSSProperties } from 'react'
 import { cn } from '@/lib/utils'
 import { compareCoords } from './coordinates'
 import { shapeOf, StoneShapes } from './stone-shapes'
 import './stone.css'
 
 export interface PlacedStone extends Move {
-  /** Chosen, sent to the server, or outside the winning line. Other stones simply lie there. */
-  state?: 'draft' | 'pending' | 'faded'
+  /** Chosen, sent to the server, within the winning line or outside it. Others simply lie there. */
+  state?: 'draft' | 'pending' | 'winning' | 'faded'
+  /** Steps between a winning stone and the last one */
+  distance?: number
 }
 
 /** Stones on a drawing where one unit is one cell of the board. */
@@ -29,6 +31,13 @@ export function Stones({ stones }: { stones: PlacedStone[] }) {
               y={y}
               className="stone"
               data-state={stone.state}
+              style={
+                {
+                  '--distance': stone.distance,
+                  // In Safari, the box of a <use> leaves out x and y, so CSS cannot find its centre.
+                  transformOrigin: `${x}px ${y}px`
+                } as CSSProperties
+              }
             />
           </Fragment>
         )

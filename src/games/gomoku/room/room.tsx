@@ -1,12 +1,12 @@
 import type { RoomStateView } from '@shared/gomoku/protocol'
-import { useMemo, useRef } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { ThemeMenu } from '@/components/theme-menu'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import { Board } from '../board/board'
 import { useStonePlacement } from '../board/use-stone-placement'
 import { RoomChat } from '../chat/room-chat'
-import { useGomokuState } from '../client/react'
+import { useGomokuEvents, useGomokuState } from '../client/react'
 import { deriveGameView } from '../client/view'
 import { ConnectionNotice } from '../connection-notice'
 import { useCanAct } from '../use-can-act'
@@ -34,6 +34,12 @@ export function Room({ room }: { room: RoomStateView }) {
   const needsPlayer = status.needsPlayer && canAct
   useTurnTitle(needsPlayer ? status.title : null)
 
+  // The end of a match is played for those who are there, not after a reload or a reconnect.
+  const [justEnded, setJustEnded] = useState<string | null>()
+  useGomokuEvents(({ type }) => {
+    if (type === 'match_ended') setJustEnded(room.matchId)
+  })
+
   return (
     <div className="room">
       <div className="room-layout">
@@ -49,6 +55,7 @@ export function Room({ room }: { room: RoomStateView }) {
             board={view.board}
             moves={room.history}
             winningLine={room.winningLine}
+            isRestored={view.stage === 'ended' && room.matchId !== justEnded}
             pendingMove={placement.pendingMove}
             draft={placement.draft}
             playColor={placement.playColor}

@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   type FakeGomokuClient,
@@ -280,6 +280,42 @@ describe('state of play', () => {
 
     updateRoom({ history: matchRoom(MOVES).history, turn: 'black' })
     expect(document.title).toBe('轮到您落子 · 五子棋')
+  })
+})
+
+describe('the end of a match on the board', () => {
+  const won = finished({ winningLine: MOVES })
+  const picture = () => document.querySelector('.board-picture')
+
+  it('is played for a player who sees it happen', () => {
+    const { client, updateRoom } = renderGomoku(inRoom(matchRoom(MOVES)))
+    act(() => {
+      client.setRoom(won)
+      client.emit({
+        type: 'match_ended',
+        result: { winner: 'black', winnerName: ME.name, outcome: 'won', byResignation: false }
+      })
+    })
+    expect(picture()).not.toHaveAttribute('data-restored')
+
+    // The next match went on without this player, who had no connection.
+    updateRoom({ ...won, matchId: '0f6e3c52-5a43-4a0e-9d0b-6b7d3a4c8e11' })
+    expect(picture()).toHaveAttribute('data-restored')
+  })
+
+  it.each([
+    ['won', won],
+    ['drawn', finished({ winner: 'draw' })],
+    ['resigned', finished()]
+  ])('is not played after a reconnect or a reload when it was %s', (_, ended) => {
+    const { updateRoom } = renderGomoku(inRoom(matchRoom(MOVES)))
+    expect(picture()).not.toHaveAttribute('data-restored')
+    updateRoom(ended)
+    expect(picture()).toHaveAttribute('data-restored')
+
+    cleanup()
+    renderGomoku(inRoom(ended))
+    expect(picture()).toHaveAttribute('data-restored')
   })
 })
 

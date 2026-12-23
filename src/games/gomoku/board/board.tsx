@@ -12,6 +12,7 @@ interface BoardProps {
   board: (StoneColor | null)[][]
   moves: Move[]
   winningLine: Coord[]
+  isRestored: boolean
   pendingMove: Move | null
   draft: Move | null
   playColor: StoneColor | null
@@ -23,6 +24,7 @@ export const Board = memo(function Board({
   board,
   moves,
   winningLine,
+  isRestored,
   pendingMove,
   draft,
   playColor,
@@ -34,6 +36,7 @@ export const Board = memo(function Board({
         <BoardPicture
           moves={moves}
           winningLine={winningLine}
+          isRestored={isRestored}
           pendingMove={pendingMove}
           draft={draft}
         />

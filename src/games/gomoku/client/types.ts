@@ -44,7 +44,7 @@ export type ClientErrorCode =
   ErrorCode | 'TIMEOUT' | 'NOT_CONNECTED' | 'NETWORK_ERROR' | 'CANCELLED'
 export type ActionResult = { ok: true } | { ok: false; code: ClientErrorCode }
 
-// One-shot events for sounds and toasts. Never emitted while restoring a snapshot.
+// One-shot events for sounds, toasts and motion. Never emitted while restoring a snapshot.
 export type GomokuEvent =
   | { type: 'stone_placed'; bySelf: boolean }
   | { type: 'match_started'; selfColor: StoneColor | null }

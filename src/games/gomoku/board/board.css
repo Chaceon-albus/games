@@ -45,13 +45,21 @@
   overflow: visible;
   /* Moves the edges of the lines, the first of which is at --edge, onto the edges of pixels. */
   translate: var(--nudge) var(--nudge);
+  /* The light around a line at the edge ends with the wood. */
+  clip-path: inset(calc(-1 * var(--cell) * var(--rim)) round var(--board-radius));
 }
 
 .board-picture .stone {
+  transition:
+    opacity 140ms ease-out,
+    scale 600ms ease-in-out calc(var(--distance, 0) * 90ms);
+}
+.last-move {
   transition: opacity 140ms ease-out;
 }
 @starting-style {
-  .board-picture .stone {
+  .board-picture .stone,
+  .last-move {
     opacity: 0;
   }
 }
@@ -63,8 +71,31 @@
   opacity: 0.75;
 }
 .board-picture .stone[data-state='faded'] {
-  opacity: 0.6;
+  opacity: 0.55;
+  transition-duration: 600ms;
 }
+
+/*
+ * The winning stones close up like beads on a string, and the wood around them is lit. Both start at
+ * the last stone, while the other stones step back.
+ */
+.board-picture .stone[data-state='winning'] {
+  scale: 1.06;
+}
+.winning-light circle {
+  animation: winning-light 600ms ease-in-out calc(var(--distance) * 90ms) backwards;
+}
+@keyframes winning-light {
+  from {
+    opacity: 0;
+  }
+}
+/* After a reload or a reconnect, the result is simply there. */
+.board-picture[data-restored] :is(.stone, .last-move, .winning-light circle) {
+  animation: none;
+  transition: none;
+}
+
 .board-guides {
   opacity: 0.6;
   stroke: var(--board-focus);

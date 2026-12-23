@@ -6,7 +6,7 @@ const RADIUS = 0.46
 type Stops = [offset: number, opacity: number][]
 
 /** Light and shadow fade out along a curve. The ends of a straight ramp would show. */
-const SOFT: Stops = [
+export const SOFT: Stops = [
   [0, 1],
   [0.15, 0.93],
   [0.3, 0.76],
@@ -170,7 +170,7 @@ function towardsEdge(color: string, percent: number): string {
 }
 
 /** A gradient of one colour that changes in strength only. */
-function Glaze({
+export function Glaze({
   color,
   stops,
   ...gradient

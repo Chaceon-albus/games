@@ -1,13 +1,16 @@
 import { BOARD_SIZE } from '@shared/gomoku/limits'
-import type { Coord, Move, StoneColor } from '@shared/gomoku/protocol'
+import type { Coord, Move } from '@shared/gomoku/protocol'
 import { memo } from 'react'
 import { BoardLines } from './board-lines'
-import { compareCoords, isSameCoord } from './coordinates'
+import { coordName, isSameCoord } from './coordinates'
 import { Stones, type PlacedStone } from './stone'
+import { WinningLight } from './winning-light'
 
 interface BoardPictureProps {
   moves: Move[]
   winningLine: Coord[]
+  /** The match was over before this player came back, so its result is simply there. */
+  isRestored: boolean
   /** Shown at once, before the server has confirmed it. */
   pendingMove: Move | null
   /** A chosen point that still has to be confirmed. */
@@ -18,35 +21,41 @@ interface BoardPictureProps {
 export const BoardPicture = memo(function BoardPicture({
   moves,
   winningLine,
+  isRestored,
   pendingMove,
   draft
 }: BoardPictureProps) {
   const lastMove = pendingMove ?? moves.at(-1)
-  const isFaded = (move: Move) =>
-    winningLine.length > 0 && !winningLine.some(coord => isSameCoord(coord, move))
+  const isWon = winningLine.length > 0
 
-  const stones = moves.map((move): PlacedStone =>
-    isFaded(move) ? { ...move, state: 'faded' } : move
-  )
+  const stones = moves.map((move): PlacedStone => {
+    if (!isWon) return move
+    if (!winningLine.some(coord => isSameCoord(coord, move))) return { ...move, state: 'faded' }
+    return { ...move, state: 'winning', distance: distanceBetween(move, winningLine[0]) }
+  })
   if (pendingMove) stones.push({ ...pendingMove, state: 'pending' })
   if (draft) stones.push({ ...draft, state: 'draft' })
 
   return (
-    <svg viewBox={`0 0 ${BOARD_SIZE} ${BOARD_SIZE}`} aria-hidden className="board-picture">
+    <svg
+      viewBox={`0 0 ${BOARD_SIZE} ${BOARD_SIZE}`}
+      aria-hidden
+      className="board-picture"
+      data-restored={isRestored || undefined}
+    >
+      {isWon && <WinningLight stones={stones.filter(stone => stone.state === 'winning')} />}
       <BoardLines />
       {draft && <Guides at={draft} />}
       <Stones stones={stones} />
-      {winningLine.length > 0 ? (
-        <WinningLine coords={winningLine} color={colorAt(moves, winningLine[0])} />
-      ) : (
-        lastMove && <LastMoveMark move={lastMove} />
-      )}
+      {/* A new one for every move, which appears together with its stone */}
+      {lastMove && <LastMoveMark key={coordName(lastMove)} move={lastMove} />}
     </svg>
   )
 })
 
-function colorAt(moves: Move[], coord: Coord): StoneColor {
-  return moves.find(move => isSameCoord(move, coord))?.player ?? 'black'
+/** Counts the steps along a row, a column or a diagonal. */
+function distanceBetween(a: Coord, b: Coord): number {
+  return Math.max(Math.abs(a.row - b.row), Math.abs(a.col - b.col))
 }
 
 /** Leads the eye from the edges to a point that a finger is covering. */
@@ -62,27 +71,11 @@ function Guides({ at }: { at: Coord }) {
 function LastMoveMark({ move }: { move: Move }) {
   return (
     <circle
+      className="last-move"
       cx={move.col + 0.5}
       cy={move.row + 0.5}
       r={0.115}
       fill={`var(--mark-on-${move.player})`}
-    />
-  )
-}
-
-function WinningLine({ coords, color }: { coords: Coord[]; color: StoneColor }) {
-  // The server lists the line outwards from the last stone, so its ends are not first and last.
-  const ordered = coords.toSorted(compareCoords)
-  const [from, to] = [ordered[0], ordered[ordered.length - 1]]
-  return (
-    <line
-      x1={from.col + 0.5}
-      y1={from.row + 0.5}
-      x2={to.col + 0.5}
-      y2={to.row + 0.5}
-      stroke={`var(--win-on-${color})`}
-      strokeWidth={0.09}
-      strokeLinecap="round"
     />
   )
 }

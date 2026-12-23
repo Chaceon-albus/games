@@ -18,6 +18,7 @@ function renderBoard(points: Coord[], props: Partial<ComponentProps<typeof Board
         board={deriveGameView(room).board}
         moves={room.history}
         winningLine={[]}
+        isRestored={false}
         pendingMove={null}
         draft={null}
         playColor="black"
@@ -31,7 +32,9 @@ function renderBoard(points: Coord[], props: Partial<ComponentProps<typeof Board
     onChoose,
     user: userEvent.setup(),
     update: (...args: Parameters<typeof boardWith>) => rerender(boardWith(...args)),
-    stones: () => Array.from(container.querySelectorAll('.stone'))
+    stones: () => Array.from(container.querySelectorAll('.stone')),
+    picture: () => container.querySelector('.board-picture'),
+    light: () => container.querySelector('.winning-light')
   }
 }
 
@@ -81,6 +84,45 @@ describe('Board', () => {
     const disc = faded.previousElementSibling
     expect(disc?.tagName).toBe('circle')
     expect(disc?.previousElementSibling).toBe(winning)
+  })
+
+  it('lets the winning stones stand out one after another from the last one', () => {
+    const line = [at(7, 6), at(7, 7), at(7, 8), at(7, 5), at(7, 4)]
+    const { stones, light } = renderBoard([at(7, 4), at(0, 0), ...line.slice(0, 4)], {
+      winningLine: line
+    })
+
+    const distance = (element: Element) =>
+      (element as SVGElement).style.getPropertyValue('--distance')
+    expect(stones().map(stone => [stone.getAttribute('data-state'), distance(stone)])).toEqual([
+      ['faded', ''],
+      ['winning', '2'],
+      ['winning', '1'],
+      ['winning', '0'],
+      ['winning', '1'],
+      ['winning', '2']
+    ])
+    expect(Array.from(light()!.querySelectorAll('circle'), distance).sort()).toEqual([
+      '0',
+      '1',
+      '1',
+      '2',
+      '2'
+    ])
+  })
+
+  it('shows a restored result without any motion', () => {
+    const won = { winningLine: [at(7, 7)] }
+    const { picture, light, update } = renderBoard([at(7, 7)], { ...won, isRestored: true })
+    expect(picture()).toHaveAttribute('data-restored')
+
+    // The next match on the same board
+    update([], {})
+    expect(light()).toBeNull()
+    expect(picture()).not.toHaveAttribute('data-restored')
+    update([at(7, 7)], won)
+    expect(light()).not.toBeNull()
+    expect(picture()).not.toHaveAttribute('data-restored')
   })
 
   it('keeps the element of a stone from the choice of its point to the end of the match', () => {

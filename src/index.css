@@ -51,12 +51,13 @@
   --board-side-lit: oklch(0.67 0.062 68);
   --board-side: oklch(0.59 0.06 66);
   --board-shade: oklch(0.35 0.05 60 / 0.2);
+  /* Lamplight around the stones that have won */
+  --board-light: oklch(0.955 0.05 88 / 0.6);
   --board-line: oklch(0.505 0.04 68);
   --board-focus: oklch(0.42 0.055 170);
   --stone-black-lit: oklch(0.345 0.008 72);
   --stone-black: oklch(0.295 0.008 70);
   --stone-black-edge: oklch(0.19 0.008 70);
-  /* Any stronger, and the winning line would no longer stand out where it crosses the sheen. */
   --stone-black-sheen: oklch(0.68 0.012 85 / 0.4);
   /* Light that the wood reflects onto the lower edge */
   --stone-black-glow: oklch(0.52 0.04 68 / 0.42);
@@ -70,8 +71,6 @@
   --stone-shadow: oklch(0.33 0.05 60 / 0.32);
   --mark-on-black: oklch(0.7 0.115 36);
   --mark-on-white: oklch(0.51 0.125 32);
-  --win-on-black: oklch(0.76 0.065 168);
-  --win-on-white: oklch(0.45 0.06 170);
   /* What keeps a stone recognisable away from the board */
   --disc-black-lit: oklch(0.345 0.008 72);
   --disc-black-edge: oklch(0.2 0.008 70);
@@ -114,6 +113,7 @@
   --board-side-lit: oklch(0.43 0.036 68);
   --board-side: oklch(0.36 0.033 66);
   --board-shade: oklch(0.1 0.01 60 / 0.42);
+  --board-light: oklch(0.78 0.06 82 / 0.6);
   --board-line: oklch(0.385 0.028 68);
   --board-focus: oklch(0.9 0.03 160);
   --stone-black-lit: oklch(0.298 0.007 72);
@@ -131,8 +131,6 @@
   --stone-shadow: oklch(0.19 0.028 60 / 0.42);
   --mark-on-black: oklch(0.7 0.11 36);
   --mark-on-white: oklch(0.48 0.12 32);
-  --win-on-black: oklch(0.74 0.06 168);
-  --win-on-white: oklch(0.42 0.06 170);
   --disc-black-lit: oklch(0.24 0.006 72);
   --disc-black-edge: oklch(0.15 0.006 70);
   --disc-black-rim: oklch(0.575 0.01 75);
@@ -204,6 +202,7 @@
     animation-duration: 1ms !important;
     animation-delay: 0ms !important;
     transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
 }
