@@ -4,6 +4,7 @@ import { BoardCells } from './board-cells'
 import { BoardPicture } from './board-picture'
 import { COLUMN_NAMES, ROW_NAMES } from './coordinates'
 import './board.css'
+import './wood.css'
 
 interface BoardProps {
   /** The grid of cells, for whoever has to hand the keyboard over to the board. */
@@ -29,7 +30,7 @@ export const Board = memo(function Board({
 }: BoardProps) {
   return (
     <div className="board">
-      <div className="board-wood">
+      <div className="board-wood wood">
         <BoardPicture
           moves={moves}
           winningLine={winningLine}

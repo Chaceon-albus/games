@@ -1,0 +1,13 @@
+/*
+ * Wood with a straight grain. The picture holds the grain alone, stretched over one whole board. It
+ * is multiplied with the colour, which stays with the theme. The catalog uses this file without the
+ * rest of the game.
+ */
+.wood {
+  background: url('./wood.webp') 0 0 / 100% 100% var(--board);
+  background-blend-mode: multiply;
+}
+/* The 8.5 by 5.3 cells of the cover, out of 15.6 with the rim: as coarse a grain as on the board */
+.wood-corner {
+  background-size: 184% 294%;
+}

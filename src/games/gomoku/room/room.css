@@ -11,6 +11,7 @@
 .room-layout {
   --board-labels: 0rem;
   --board-radius: 0px;
+  --board-thickness: 4px;
   --rim: 0.15;
   --board-space: 100cqw;
 

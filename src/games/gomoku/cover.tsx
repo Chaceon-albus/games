@@ -1,6 +1,8 @@
 import type { Move } from '@shared/gomoku/protocol'
+import { cn } from '@/lib/utils'
 import { BoardLines } from './board/board-lines'
 import { Stones } from './board/stone'
+import './board/wood.css'
 
 // An opening around the centre
 const STONES: Move[] = [
@@ -24,9 +26,8 @@ export function GomokuCover({ className }: { className?: string }) {
       preserveAspectRatio="xMidYMid slice"
       role="img"
       aria-label="五子棋棋盘"
-      className={className}
+      className={cn('wood wood-corner', className)}
     >
-      <rect width="15" height="15" fill="var(--board)" />
       <BoardLines />
       <Stones stones={STONES} />
     </svg>

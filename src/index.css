@@ -41,8 +41,14 @@
   --turn: oklch(0.905 0.022 165);
   --scrim: oklch(0.33 0.014 75 / 0.28);
 
-  --board: oklch(0.795 0.056 77);
+  /* The grain darkens this a little. What one sees is on average as light as 0.795. */
+  --board: oklch(0.812 0.056 78);
   --board-edge: oklch(0.7 0.055 74);
+  /* Light along the upper edge, the front from top to bottom, and the shadow on the table */
+  --board-shine: oklch(0.9 0.05 80 / 0.6);
+  --board-side-lit: oklch(0.67 0.062 68);
+  --board-side: oklch(0.59 0.06 66);
+  --board-shade: oklch(0.35 0.05 60 / 0.2);
   --board-line: oklch(0.505 0.04 68);
   --board-focus: oklch(0.42 0.055 170);
   --stone-black-lit: oklch(0.345 0.008 72);
@@ -100,8 +106,12 @@
   --turn: oklch(0.305 0.024 168);
   --scrim: oklch(0.16 0.007 75 / 0.5);
 
-  --board: oklch(0.55 0.042 74);
+  --board: oklch(0.562 0.043 75);
   --board-edge: oklch(0.45 0.036 70);
+  --board-shine: oklch(0.66 0.04 78 / 0.5);
+  --board-side-lit: oklch(0.43 0.036 68);
+  --board-side: oklch(0.36 0.033 66);
+  --board-shade: oklch(0.1 0.01 60 / 0.42);
   --board-line: oklch(0.385 0.028 68);
   --board-focus: oklch(0.9 0.03 160);
   --stone-black-lit: oklch(0.298 0.007 72);
