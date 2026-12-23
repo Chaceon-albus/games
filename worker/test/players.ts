@@ -12,15 +12,15 @@ import {
   type TicketRequest,
   type VerifyResponse
 } from '@shared/gomoku/protocol'
-import { env, exports } from 'cloudflare:workers'
+import { exports } from 'cloudflare:workers'
 import { expect, vi } from 'vitest'
 
 export const ORIGIN = 'https://games.example'
 const API = `${ORIGIN}/api/v1/gomoku`
 const PATIENCE_MS = 3_000
 
-export const lobbyStub = () => env.GOMOKU_LOBBY.getByName('lobby')
-export const roomStub = (roomId: string) => env.GOMOKU_ROOM.getByName(roomId)
+export const lobbyStub = () => exports.GomokuLobby.getByName('lobby')
+export const roomStub = (roomId: string) => exports.GomokuRoom.getByName(roomId)
 
 export function post(
   route: string,

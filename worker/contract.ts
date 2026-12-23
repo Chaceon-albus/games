@@ -4,6 +4,7 @@
 // Both name a visit by its membershipId and never by the player: a player can leave a room and
 // return within milliseconds, and a late message about the first visit must not touch the second.
 import type { RoomConfig, RoomStatus } from '@shared/gomoku/protocol'
+import { exports } from 'cloudflare:workers'
 import type { Refusal } from './refusal'
 
 export interface PlayerProfile {
@@ -67,10 +68,10 @@ export interface RoomReportResult {
   evicted: string[]
 }
 
-export function getLobby(env: Env) {
-  return env.GOMOKU_LOBBY.getByName('lobby')
+export function getLobby() {
+  return exports.GomokuLobby.getByName('lobby')
 }
 
-export function getRoom(env: Env, roomId: string) {
-  return env.GOMOKU_ROOM.getByName(roomId)
+export function getRoom(roomId: string) {
+  return exports.GomokuRoom.getByName(roomId)
 }

@@ -31,10 +31,6 @@
   "vars": { "ENVIRONMENT": "development" },
   "secrets": { "required": [] },
   "durable_objects": {
-    "bindings": [
-      { "name": "GOMOKU_LOBBY", "class_name": "GomokuLobby" },
-      { "name": "GOMOKU_ROOM", "class_name": "GomokuRoom" }
-    ],
     // By default a busy object keeps its old code for up to five minutes, and could then refuse the
     // pages and calls of the new version. Objects and clients survive a restart at any time.
     "code_update_strategy": { "mode": "immediate" }
@@ -50,10 +46,6 @@
       "vars": { "ENVIRONMENT": "preview" },
       "secrets": { "required": [] },
       "durable_objects": {
-        "bindings": [
-          { "name": "GOMOKU_LOBBY", "class_name": "GomokuLobby" },
-          { "name": "GOMOKU_ROOM", "class_name": "GomokuRoom" }
-        ],
         "code_update_strategy": { "mode": "immediate" }
       },
       "ratelimits": [
@@ -70,10 +62,6 @@
       "vars": { "ENVIRONMENT": "production" },
       "secrets": { "required": [] },
       "durable_objects": {
-        "bindings": [
-          { "name": "GOMOKU_LOBBY", "class_name": "GomokuLobby" },
-          { "name": "GOMOKU_ROOM", "class_name": "GomokuRoom" }
-        ],
         "code_update_strategy": { "mode": "immediate" }
       },
       "ratelimits": [

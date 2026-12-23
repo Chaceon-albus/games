@@ -382,7 +382,7 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
     this.clock.schedule(expiresAt!)
     try {
       const isSignedOut = this.store.findSession('player_id', playerId) === null
-      await getRoom(this.env, roomId).releaseMember({ instanceId, membershipId, isSignedOut })
+      await getRoom(roomId).releaseMember({ instanceId, membershipId, isSignedOut })
       this.store.transaction(() => this.store.deleteMemberships([membership]))
     } catch (error) {
       this.postpone(membership, error)
@@ -396,7 +396,7 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
   private async reconcile(membership: Membership): Promise<void> {
     const { roomId, instanceId, membershipId } = membership
     try {
-      const isMember = await getRoom(this.env, roomId).hasMember({ instanceId, membershipId })
+      const isMember = await getRoom(roomId).hasMember({ instanceId, membershipId })
       this.store.transaction(() => {
         if (!this.store.isUnchanged(membership)) return
         if (isMember) this.store.updateMembership(membership, 'confirmed', null)
@@ -458,7 +458,7 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
   ): Promise<void> {
     let isAlive = true
     try {
-      isAlive = await getRoom(this.env, room.roomId).checkIn({ instanceId: room.instanceId })
+      isAlive = await getRoom(room.roomId).checkIn({ instanceId: room.instanceId })
     } catch (error) {
       // Counts as a sign of life. The next check follows in a few hours.
       this.fail('Call to a silent room', error)

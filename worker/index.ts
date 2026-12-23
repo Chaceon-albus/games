@@ -92,7 +92,7 @@ app.post('/api/v1/gomoku/register', requireSameOrigin, limitBody, async c => {
   }
   const nickname = normalizeNickname(body.data.nickname)
   if (!nickname) return errorResponse(c, 400, 'INVALID_NICKNAME', 'The nickname is empty')
-  const session = await askLobby(c, async lobby => lobby.register(nickname, readSession(c)))
+  const session = await askLobby(async lobby => lobby.register(nickname, readSession(c)))
   setCookie(c, SESSION_COOKIE, session.token, {
     ...cookieScope(c),
     maxAge: SESSION_COOKIE_MAX_AGE_SECONDS
@@ -103,7 +103,7 @@ app.post('/api/v1/gomoku/register', requireSameOrigin, limitBody, async c => {
 app.post('/api/v1/gomoku/verify', requireSameOrigin, limitBody, async c => {
   const token = readSession(c)
   if (!token) return c.json<VerifyResponse>({ valid: false })
-  return c.json<VerifyResponse>(await askLobby(c, async lobby => lobby.verify(token)))
+  return c.json<VerifyResponse>(await askLobby(async lobby => lobby.verify(token)))
 })
 
 app.post('/api/v1/gomoku/ticket', requireSameOrigin, limitBody, async c => {
@@ -111,7 +111,7 @@ app.post('/api/v1/gomoku/ticket', requireSameOrigin, limitBody, async c => {
   if (!body.success) return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid body')
   const token = readSession(c)
   if (!token) return errorResponse(c, 401, 'INVALID_SESSION', 'No valid session')
-  const result = await askLobby(c, async lobby => lobby.issueTicket(token, body.data))
+  const result = await askLobby(async lobby => lobby.issueTicket(token, body.data))
   if (!result.ok) {
     const status = result.code === 'INVALID_SESSION' ? 401 : 409
     return errorResponse(c, status, result.code, result.message)
@@ -122,7 +122,7 @@ app.post('/api/v1/gomoku/ticket', requireSameOrigin, limitBody, async c => {
 app.post('/api/v1/gomoku/logout', requireSameOrigin, limitBody, async c => {
   const token = readSession(c)
   // If this fails, the cookie stays, so that the player can try again.
-  if (token) await askLobby(c, async lobby => lobby.logout(token))
+  if (token) await askLobby(async lobby => lobby.logout(token))
   deleteCookie(c, SESSION_COOKIE, cookieScope(c))
   return c.body(null, 204)
 })
@@ -142,9 +142,9 @@ app.get('/ws/gomoku', async c => {
   if (await isRateLimited(c, c.env.SOCKET_LIMITER)) {
     return errorResponse(c, 429, 'RATE_LIMITED', 'Too many connections')
   }
-  if (roomId === undefined) return askLobby(c, async lobby => lobby.fetch(c.req.raw))
+  if (roomId === undefined) return askLobby(async lobby => lobby.fetch(c.req.raw))
   try {
-    return await getRoom(c.env, roomId).fetch(c.req.raw)
+    return await getRoom(roomId).fetch(c.req.raw)
   } catch (error) {
     console.error('Connecting to a room failed', error)
     return errorResponse(c, 503, 'ROOM_UNAVAILABLE', 'The room cannot be reached at the moment')
@@ -213,12 +213,9 @@ function cookieScope(c: Context<AppEnv>) {
 class LobbyUnreachableError extends Error {}
 
 /** Calls the lobby. If that fails, the request is answered with a 503. */
-async function askLobby<T>(
-  c: Context<AppEnv>,
-  call: (lobby: ReturnType<typeof getLobby>) => Promise<T>
-): Promise<T> {
+async function askLobby<T>(call: (lobby: ReturnType<typeof getLobby>) => Promise<T>): Promise<T> {
   try {
-    return await call(getLobby(c.env))
+    return await call(getLobby())
   } catch (cause) {
     throw new LobbyUnreachableError('The lobby cannot be reached at the moment', { cause })
   }

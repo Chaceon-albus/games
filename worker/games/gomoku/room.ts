@@ -124,7 +124,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     this.rememberEnded(this.room?.report.released ?? [])
     let redemption: Redemption | RedemptionRefusal
     try {
-      redemption = await getLobby(this.env).redeemRoomTicket(ticket, this.roomId)
+      redemption = await getLobby().redeemRoomTicket(ticket, this.roomId)
       // Anything may have happened since: the socket closed, the room closed, or the same player got
       // in on another socket. A deadline that has passed ends its visit only now.
       this.prepare()
@@ -472,7 +472,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     try {
       while (this.room && isReportPending(this.room)) {
         const report = createReport(this.room)
-        const { accepted, evicted } = await getLobby(this.env).reportRoom(report)
+        const { accepted, evicted } = await getLobby().reportRoom(report)
         this.reportRetryAt = null
         // The code may have passed to a newer room while the lobby was answering.
         if (!this.isRoom(report.instanceId)) continue

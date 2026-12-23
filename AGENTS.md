@@ -88,7 +88,7 @@ Stored data outlives a deployment:
 - Raise `ATTACHMENT_VERSION` in `worker/socket-object.ts` together with the shape of the socket attachment. That closes the sockets a deployment has left connected, and their clients come back by themselves.
 - When the shape of the stored room changes, raise `DOCUMENT_VERSION` in `worker/games/gomoku/document.ts` and let `parseDocument` convert the documents of every older version. Add a room in the new shape to `document.test.ts` and keep the older ones there as they are. A room that cannot be opened holds on to its players, who then get into no other room either. A release also cannot open what a newer one has stored, so name in the commit message how far back a rollback is still safe.
 - The tables of the lobby in `worker/lobby/store.ts` are only created where they are missing. A changed column needs its own statement for the tables that exist.
-- Declare every Durable Object class under `exports` in `wrangler.jsonc`, and never just remove the entry of one that has been deployed. To rename it, replace its `storage` by `"state": "renamed"` and `renamed_to`, and declare the new name next to it. To delete it, replace its `storage` by `"state": "deleted"`. That deletes its data for good.
+- Declare every Durable Object class under `exports` in `wrangler.jsonc`, and never just remove the entry of one that has been deployed. To rename it, replace its `storage` by `"state": "renamed"` and `renamed_to`, and declare the new name next to it. To delete it, replace its `storage` by `"state": "deleted"`. That deletes its data for good. The Worker reaches its own classes through `exports` of `cloudflare:workers`, see `worker/contract.ts`, so they need no binding.
 
 ### HTTP and WebSocket Protocol
 
