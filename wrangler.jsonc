@@ -2,7 +2,8 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
 
   // The top level is local development only. Its name differs from both deployed Workers, so a
-  // deployment that selected no environment by mistake cannot replace either of them.
+  // command that selected no environment by mistake reaches neither of them. That does not protect
+  // Workers Builds, which deploys to the connected Worker whatever its name is here.
   "name": "crystal-games-dev",
   "main": "./worker/index.ts",
   "compatibility_date": "2026-12-10",

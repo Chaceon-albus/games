@@ -88,7 +88,7 @@ Stored data outlives a deployment:
 - Raise `ATTACHMENT_VERSION` in `worker/socket-object.ts` together with the shape of the socket attachment. That closes the sockets a deployment has left connected, and their clients come back by themselves.
 - When the shape of the stored room changes, raise `DOCUMENT_VERSION` in `worker/games/gomoku/document.ts` and let `parseDocument` convert the documents of every older version. Add a room in the new shape to `document.test.ts` and keep the older ones there as they are. A room that cannot be opened holds on to its players, who then get into no other room either. A release also cannot open what a newer one has stored, so name in the commit message how far back a rollback is still safe.
 - The tables of the lobby in `worker/lobby/store.ts` are only created where they are missing. A changed column needs its own statement for the tables that exist.
-- Declare every Durable Object class under `exports` in `wrangler.jsonc`. To rename or delete one that has been deployed, give its entry the matching `state` and never just remove it. Deleting a class deletes its data for good.
+- Declare every Durable Object class under `exports` in `wrangler.jsonc`, and never just remove the entry of one that has been deployed. To rename it, replace its `storage` by `"state": "renamed"` and `renamed_to`, and declare the new name next to it. To delete it, replace its `storage` by `"state": "deleted"`. That deletes its data for good.
 
 ### HTTP and WebSocket Protocol
 
@@ -122,7 +122,9 @@ The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines ev
 - The Vite mode alone selects the environment. Deploy through the scripts in `package.json`, which build first, and never run `wrangler deploy` on its own.
 - Bindings and variables are not inherited between environments. Change all three together.
 - Keep `code_update_strategy` on `immediate`. By default a busy object goes on with the old code for up to five minutes, and then the pages, the Worker, the lobby and the rooms would talk to each other in different versions.
-- Never deploy, roll back or delete a Worker unless the user explicitly requests it.
+- Keep the repository independent of any Cloudflare account. Account and zone ids, `workers.dev` addresses, domains and `routes` are settings in the Cloudflare dashboard, and so are the branches and commands of Workers Builds. The README lists the settings, never their account-specific values.
+- Workers Builds calls the scripts `typecheck`, `test`, `deploy:preview` and `deploy:production` by name. Renaming one breaks the releases until the settings in the dashboard have changed as well.
+- A push to `preview` or `main` deploys to that environment. Never push there, deploy, roll back or delete a Worker unless the user explicitly requests it.
 
 ## Common Commands
 

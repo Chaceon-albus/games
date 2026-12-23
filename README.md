@@ -63,8 +63,8 @@ or Firefox, or use a second browser profile.
 | Environment | Worker                  | Used by                                  |
 | ----------- | ----------------------- | ---------------------------------------- |
 | Development | `crystal-games-dev`     | `pnpm dev` and the tests. Never deployed |
-| Preview     | `crystal-games-preview` | `pnpm deploy:preview`                    |
-| Production  | `crystal-games`         | `pnpm deploy:production`                 |
+| Preview     | `crystal-games-preview` | Pushes to the branch `preview`           |
+| Production  | `crystal-games`         | Pushes to the branch `main`              |
 
 There are no secrets to set. Room sizes, timeouts and text lengths are in `shared/gomoku/limits.ts`.
 Preview and production allow each IP address 60 API calls and 30 socket connections a minute. Raise
@@ -73,11 +73,10 @@ Their `namespace_id` must not be used by another Worker in the same Cloudflare a
 
 ## Deploy
 
-Sign in to Cloudflare once:
-
-```sh
-pnpm exec wrangler login
-```
+A push releases. [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) follows
+two branches, runs the tests and deploys what passes them: `preview` to the preview, and `main` to
+production. This repository names no Cloudflare account, address or domain. Those are settings in
+the Cloudflare dashboard, and [Set up an account](#set-up-an-account) lists them.
 
 Every release goes to the preview first:
 
@@ -86,34 +85,79 @@ pnpm check
 ```
 
 ```sh
-pnpm deploy:preview
+git push origin HEAD:preview
 ```
 
-Wrangler prints the address of the preview. Check there that `/api/v1/ping` answers, that two
-browsers can open a room, join it and finish a match, that a refresh returns to the match, and that
-it goes on after ten minutes without a move. Then release the same commit. Before the very first
-time, work through [First release](#first-release).
+The build takes a few minutes. Until it has succeeded, the release before stays online, so wait
+until this commit has passed the check **Workers Builds: crystal-games-preview** on GitHub. Then try
+the preview: `/api/v1/ping` answers, two browsers can open a room, join it and finish a match, a
+refresh returns to the match, and the match goes on after ten minutes without a move. If all of that
+works, release the same commit:
 
 ```sh
-pnpm deploy:production
+git push origin HEAD:main
 ```
 
-Repeat the checks there, except for the ten minutes. Once the release has proved itself, write down
-its version id, which Wrangler prints as well. You need it to [roll back](#roll-back).
+Wait for **Workers Builds: crystal-games** and try the same there, except for the ten minutes. Once
+the release has proved itself, write down its version id. You need it to [roll back](#roll-back).
 
-To use your own domain, which has to be active in the same Cloudflare account, add it to the
-production environment in `wrangler.jsonc`:
-
-```jsonc
-"routes": [{ "pattern": "games.example.com", "custom_domain": true }]
+```sh
+pnpm exec wrangler deployments status --name crystal-games
 ```
-
-The `workers.dev` address then stops working. Add `"workers_dev": true` next to it to keep both.
 
 The client and the Worker are always released together, and rooms with a running match switch to the
 new code at once. That drops connections for a moment. The clients come back by themselves and the
 matches continue. After an incompatible change of the socket messages, raise `PROTOCOL_VERSION` in
 `shared/gomoku/protocol.ts`, so that pages which are still open ask to be reloaded.
+
+### Set up an account
+
+A Worker has to exist before it can follow a branch, so each of the two is deployed by hand once. To
+replace the previous application, work through [First release](#first-release) along the way.
+
+1. Sign in to Cloudflare:
+
+   ```sh
+   pnpm exec wrangler login
+   ```
+
+2. Deploy the preview, then production. Wrangler prints the address of each. Both commands also work
+   later, when a release cannot go through GitHub.
+
+   ```sh
+   pnpm deploy:preview
+   ```
+
+   ```sh
+   pnpm deploy:production
+   ```
+
+3. Create the branch `preview` on GitHub, from `main`. Only a branch that exists can be selected in
+   the next step, and only a push that brings a new commit starts a build.
+4. In the Cloudflare dashboard, connect each Worker to the repository under **Settings > Builds**.
+   The app that this installs on GitHub needs access to no other repository. Replace the suggested
+   commands, which do not know the environments:
+
+   | Setting           | `crystal-games-preview`       | `crystal-games`               |
+   | ----------------- | ----------------------------- | ----------------------------- |
+   | Git branch        | `preview`                     | `main`                        |
+   | Build command     | `pnpm typecheck && pnpm test` | `pnpm typecheck && pnpm test` |
+   | Deploy command    | `pnpm deploy:preview`         | `pnpm deploy:production`      |
+   | Preview builds    | Off                           | Off                           |
+   | Build watch paths | Exclude `*.md`                | Exclude `*.md`                |
+
+   Do not mix up the columns. Cloudflare deploys whatever the commands build to the connected
+   Worker, even the preview to production. It may then open a pull request that renames the Worker
+   in `wrangler.jsonc`: close it, and correct the commands instead.
+
+   With preview builds, both Workers would build every other branch as well. The excluded paths keep
+   changes of the documentation from interrupting matches, unless a push brings 20 commits or more.
+
+To use your own domain, which has to be active in the same Cloudflare account, add it to
+`crystal-games` in the dashboard, under **Settings > Domains & Routes**. Releases leave it alone as
+long as `wrangler.jsonc` contains no `routes`. The `workers.dev` address keeps working next to it,
+unless the production environment in `wrangler.jsonc` says `"workers_dev": false`. If you switch it
+off in the dashboard instead, the next release brings it back.
 
 ### First release
 
@@ -136,12 +180,15 @@ until the new one has proved itself.
    - `pnpm exec wrangler tail crystal-games-preview` shows no cookie and no ticket.
    - The usage of both Durable Object classes in the Cloudflare dashboard, once after a match and
      once after an hour in an open room, fits the numbers under [Free plan](#free-plan).
-2. Release without your domain, and check the `workers.dev` address of the production Worker.
+2. Release without your domain, and check the `workers.dev` address of the production Worker. Then
+   connect both Workers to the repository, push the same commit to `preview` and to `main`, and see
+   both builds succeed.
 3. Announce the switch for a quiet hour. The previous server cannot refuse new matches, and none of
-   its rooms and guests can be moved.
+   its rooms and guests can be moved. Ask the players to finish their match before they reload the
+   page, because after the switch they cannot return to it.
 4. Write down the DNS record of your domain. If it is a `CNAME`, delete it, because Cloudflare does
-   not accept a custom domain next to one. Then release with the domain in `wrangler.jsonc`, and
-   check again.
+   not accept a custom domain next to one. Then add the domain to the production Worker in the
+   dashboard, and check again.
 5. Connections that are open stay with the previous server. Its pages cannot talk to the new
    application: players reload them and choose a nickname again. Stop the server when no match is
    running there any more. You still reach its room list at the address of that server, but the
@@ -156,30 +203,38 @@ If something is wrong, go back in this order:
 2. Announce the switch, and let running matches end if they still work. They cannot be moved back
    either.
 3. Remove the domain from the Worker in the Cloudflare dashboard, under **Settings > Domains &
-   Routes**, and restore the DNS record. Take the domain out of `wrangler.jsonc` as well, or the next
-   release brings it back. Players reload the page and choose a nickname again.
+   Routes**, and restore the DNS record. Players reload the page and choose a nickname again.
 
 Do not delete the Worker. Its rooms and sessions stay stored with it.
 
 ### Roll back
 
-```sh
-pnpm exec wrangler deployments list --name crystal-games
-```
-
-```sh
-pnpm exec wrangler rollback <version-id> --name crystal-games
-```
-
-Name a version that has proved itself. Without an id, Wrangler takes the one before the current,
-which may have the same fault. A rollback replaces the code and the client but not the stored rooms
-and sessions, and that limits how far back you can go:
+A rollback replaces the code and the client but not the stored rooms and sessions, and that limits
+how far back you can go:
 
 - Cloudflare refuses to go back past a release that has added, renamed or deleted a Durable Object
   class, see `exports` in `wrangler.jsonc`.
 - A release cannot open rooms that were stored with a newer `DOCUMENT_VERSION` than its own, see
   `worker/games/gomoku/document.ts`. They stay stored until a release that knows them is back. Until
   then, their players get into no other room, unless they sign out and register again.
+- A release may not be able to use tables of the lobby that a newer one has changed, see
+  `worker/lobby/store.ts`.
+
+Choose a version that has proved itself. If you have not written it down, look for it here:
+
+```sh
+pnpm exec wrangler deployments list --name crystal-games
+```
+
+Make sure that no build of `crystal-games` is running, because it would end the rollback. Without an
+id, Wrangler takes the version before the current one, which may have the same fault.
+
+```sh
+pnpm exec wrangler rollback <version-id> --name crystal-games
+```
+
+The next release ends the rollback as well, so take the fault out of `main` before you push there
+again.
 
 ### Free plan
 
