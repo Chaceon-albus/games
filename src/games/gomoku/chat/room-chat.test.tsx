@@ -1,5 +1,5 @@
-import { act, screen, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   chatMessage,
   inRoom,
@@ -17,6 +17,7 @@ import type { ActionResult } from '../client/types'
 const field = () => screen.getByRole('textbox', { name: '聊天消息' })
 const send = () => screen.getByRole('button', { name: '发送' })
 const chatBar = () => screen.getByRole('button', { name: /^聊天/ })
+const log = () => screen.getByRole('log', { name: '聊天记录' })
 
 const room = waitingRoom({ opponent: RIVAL })
 const watchingRoom: RoomStateView = {
@@ -25,6 +26,65 @@ const watchingRoom: RoomStateView = {
   spectators: [ME],
   self: { playerId: ME.id, role: 'spectator' }
 }
+
+/** Takes the place of the browser, which reports the log to a new observer and then every new size. */
+function mockResizing() {
+  let report = () => {}
+  vi.spyOn(window, 'ResizeObserver').mockImplementation(
+    class {
+      #report: () => void
+      constructor(callback: ResizeObserverCallback) {
+        this.#report = () => callback([], this)
+      }
+      observe() {
+        report = this.#report
+        setTimeout(() => report())
+      }
+      unobserve() {}
+      disconnect() {
+        report = () => {}
+      }
+    }
+  )
+  return () => act(() => report())
+}
+
+/** Puts the messages below each other and lets nobody scroll beyond them, as a browser does. */
+function mockLayout(log: HTMLElement, layout: Record<'messageHeight' | 'height', number>) {
+  const end = () => log.children.length * layout.messageHeight
+  let scrollTop = 0
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(
+    () => layout.messageHeight
+  )
+  vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return Array.from(log.children).indexOf(this) * layout.messageHeight
+  })
+  vi.spyOn(log, 'clientHeight', 'get').mockImplementation(() => layout.height)
+  vi.spyOn(log, 'scrollHeight', 'get').mockImplementation(end)
+  vi.spyOn(log, 'scrollTop', 'get').mockImplementation(() => {
+    scrollTop = Math.min(scrollTop, end() - layout.height)
+    return scrollTop
+  })
+  const scroll = vi.spyOn(log, 'scrollTop', 'set').mockImplementation(value => {
+    scrollTop = value
+  })
+  return scroll
+}
+
+/** Lets the scrolling count, for which the log waits a moment. */
+const settle = () => act(() => new Promise<void>(resolve => setTimeout(resolve)))
+
+const scrollTo = (scrollTop: number) => {
+  fireEvent.scroll(log(), { target: { scrollTop } })
+  return settle()
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 describe('chat beside the board', () => {
   const renderWide = (...args: Parameters<typeof inRoom>) => {
@@ -40,8 +100,145 @@ describe('chat beside the board', () => {
         chatMessage(ME, '你好呀')
       ]
     })
-    const log = screen.getByRole('log', { name: '聊天记录' })
-    expect(log).toHaveTextContent(/^【小红】加入了房间。小红 · \d\d:\d\d你好我 · \d\d:\d\d你好呀$/)
+    expect(log()).toHaveTextContent(
+      /^【小红】加入了房间。小红 · \d\d:\d\d你好我 · \d\d:\d\d你好呀$/
+    )
+  })
+
+  it('stays at the newest message when it gets another size', async () => {
+    const resize = mockResizing()
+    renderWide(room, { chat: Array.from({ length: 10 }, () => chatMessage(RIVAL, '你好')) })
+    const layout = { messageHeight: 70, height: 300 }
+    mockLayout(log(), layout)
+    resize()
+    expect(log().scrollTop).toBe(400)
+
+    // When a phone is turned on its side, Safari first makes the lines longer and then the log lower.
+    // In between it has to scroll, and it says so before it reports the size.
+    layout.messageHeight = 50
+    expect(log().scrollTop).toBe(200)
+    layout.height = 150
+    fireEvent.scroll(log())
+    resize()
+    await settle()
+    expect(log().scrollTop).toBe(350)
+    expect(screen.queryByRole('button', { name: '回到最新消息' })).not.toBeInTheDocument()
+  })
+
+  it('points to the newest message only while that is out of view', async () => {
+    const resize = mockResizing()
+    renderWide(room, { chat: [chatMessage(RIVAL, '你好')] })
+    const button = () => screen.queryByRole('button', { name: '回到最新消息' })
+    vi.spyOn(log(), 'scrollHeight', 'get').mockReturnValue(500)
+    const height = vi.spyOn(log(), 'clientHeight', 'get').mockReturnValue(300)
+    await settle()
+    await scrollTo(0)
+    expect(button()).toBeInTheDocument()
+
+    height.mockReturnValue(400)
+    resize()
+    expect(button()).toBeInTheDocument()
+    // Everything fits now, so nothing will ever scroll.
+    height.mockReturnValue(500)
+    resize()
+    await waitFor(() => expect(button()).not.toBeInTheDocument())
+  })
+
+  it('leaves a reader at their message, whatever changes above it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const resize = mockResizing()
+    const chat = Array.from({ length: 10 }, () => chatMessage(RIVAL, '你好'))
+    const { update } = renderWide(room, { chat })
+    const layout = { messageHeight: 50, height: 300 }
+    const scroll = mockLayout(log(), layout)
+    await settle()
+    // The upper 20 px of the fourth message are out of view.
+    await scrollTo(170)
+
+    // The oldest three make room for two new ones, which leaves less to scroll.
+    const withNew = [...chat.slice(3), chatMessage(RIVAL, '在吗'), chatMessage(RIVAL, '好')]
+    update({ chat: withNew })
+    expect(log().scrollTop).toBe(20)
+
+    scroll.mockClear()
+    update({ chat: [...withNew, chatMessage(RIVAL, '走吧')] })
+    expect(scroll).not.toHaveBeenCalled()
+
+    // In a narrower log, every message takes up one more line.
+    await scrollTo(120)
+    layout.messageHeight = 70
+    resize()
+    expect(log().scrollTop).toBe(160)
+
+    // In a wider one, it is the other way round, and Safari scrolls before it reports the size.
+    await scrollTo(220)
+    layout.messageHeight = 50
+    fireEvent.scroll(log())
+    resize()
+    await settle()
+    expect(log().scrollTop).toBe(160)
+    expect(screen.getByRole('button', { name: '回到最新消息' })).toBeInTheDocument()
+
+    // It also scrolls for a layout that nobody ever sees.
+    fireEvent.scroll(log(), { target: { scrollTop: 130 } })
+    resize()
+    await settle()
+    expect(log().scrollTop).toBe(160)
+
+    // Or it shows one for a moment, and there the end is in view.
+    layout.height = 400
+    fireEvent.scroll(log())
+    resize()
+    await settle()
+    expect(log().scrollTop).toBe(100)
+    layout.height = 300
+    resize()
+    expect(log().scrollTop).toBe(160)
+
+    // There is no place to hold when the message itself has to go. Then the next one counts.
+    await scrollTo(70)
+    scroll.mockClear()
+    const rest = [...withNew.slice(2), chatMessage(RIVAL, '走吧'), chatMessage(RIVAL, '该你了')]
+    update({ chat: rest })
+    expect(scroll).not.toHaveBeenCalled()
+    await settle()
+    update({ chat: [...rest.slice(1), chatMessage(RIVAL, '还在吗')] })
+    expect(log().scrollTop).toBe(20)
+  })
+
+  it('tells the scrolling of a reader from the messages that arrive meanwhile', async () => {
+    const resize = mockResizing()
+    let chat = Array.from({ length: 10 }, () => chatMessage(RIVAL, '你好'))
+    const { update } = renderWide(room, { chat })
+    mockLayout(log(), { messageHeight: 50, height: 300 })
+    await settle()
+    const receive = () => update({ chat: (chat = [...chat, chatMessage(RIVAL, '在吗')]) })
+
+    // Up from the end, right before a message
+    fireEvent.scroll(log(), { target: { scrollTop: 100 } })
+    receive()
+    await settle()
+    expect(log().scrollTop).toBe(100)
+
+    // Back to the end, right before the next one
+    fireEvent.scroll(log(), { target: { scrollTop: 250 } })
+    receive()
+    await settle()
+    expect(log().scrollTop).toBe(300)
+
+    // Up again, right after one
+    receive()
+    fireEvent.scroll(log(), { target: { scrollTop: 100 } })
+    await settle()
+    expect(log().scrollTop).toBe(100)
+
+    // Here it was the browser that has scrolled, for another size, and it had no time to say so.
+    log().scrollTop = 40
+    receive()
+    fireEvent.scroll(log())
+    resize()
+    await settle()
+    expect(log().scrollTop).toBe(100)
   })
 
   it('sends a message with Enter and clears the field', async () => {

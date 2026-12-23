@@ -40,10 +40,10 @@ export function ChatSheet({
         )}
       </Dialog.Trigger>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-scrim data-[state=open]:animate-in data-[state=open]:duration-150 data-[state=open]:fade-in-0" />
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-scrim data-[state=open]:animate-in data-[state=open]:animation-duration-150 data-[state=open]:fade-in-0" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="room-chat-sheet data-[state=open]:animate-in data-[state=open]:duration-200 data-[state=open]:fade-in-0"
+          className="room-chat-sheet data-[state=open]:animate-in data-[state=open]:animation-duration-200 data-[state=open]:fade-in-0"
           onOpenAutoFocus={event => {
             // Focusing the text field would open the keyboard of a phone right away.
             event.preventDefault()
