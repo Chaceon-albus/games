@@ -83,6 +83,11 @@
   --disc-black-edge: oklch(0.2 0.008 70);
   --disc-black-rim: oklch(0.2 0.008 70);
   --disc-white-rim: oklch(0.595 0.016 85);
+  /* The crystal of the catalog, from its upper left to its lower right, as in the favicon */
+  --crystal-from: oklch(0.67 0.125 5);
+  --crystal-to: oklch(0.68 0.095 238);
+  /* How light the colours are that its facets split from the light */
+  --crystal-fire-light: 0.74;
 }
 
 .dark {
@@ -146,6 +151,9 @@
   --disc-black-edge: oklch(0.15 0.006 70);
   --disc-black-rim: oklch(0.575 0.01 75);
   --disc-white-rim: oklch(0.7 0.02 80);
+  --crystal-from: oklch(0.74 0.115 5);
+  --crystal-to: oklch(0.77 0.085 235);
+  --crystal-fire-light: 0.78;
 }
 
 @theme inline {

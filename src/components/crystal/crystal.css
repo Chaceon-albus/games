@@ -1,0 +1,43 @@
+/*
+ * The drawing at rest and the moving one share these rules. Every path inherits the gradient of the
+ * crystal as its fill and its stroke, and uses one of them. Only the flashes have their own fill.
+ */
+.crystal {
+  /* Seen from above, the crystal is a little larger than its mark. */
+  overflow: visible;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.crystal-outline,
+.crystal-lines,
+.crystal-behind {
+  fill: none;
+}
+.crystal-outline {
+  stroke-width: 0.825;
+}
+.crystal-lines {
+  stroke-width: 0.49;
+}
+.crystal-behind {
+  stroke-width: 0.375;
+}
+
+/* While it moves, drawing.ts sets how much each of these glows, and the colour of each flash. */
+.crystal-facet,
+.crystal-fire,
+.crystal-arrow {
+  stroke: none;
+}
+.crystal-facet {
+  fill-opacity: calc(0.08 + 0.6 * var(--glow, 0));
+}
+.crystal-fire {
+  fill: oklch(
+    calc(var(--crystal-fire-light) + var(--lighter)) calc(0.13 * var(--strong)) var(--hue)
+  );
+  fill-opacity: calc(0.8 * var(--glow));
+}
+.crystal-arrow {
+  fill-opacity: var(--glow);
+}

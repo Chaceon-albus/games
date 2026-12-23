@@ -1,9 +1,14 @@
 /** The parts of a media query that a test can switch on. */
-type MediaFeature = 'width >= 64rem' | 'pointer: coarse' | 'prefers-color-scheme: dark'
+type MediaFeature =
+  | 'width >= 64rem'
+  | 'pointer: coarse'
+  | 'prefers-color-scheme: dark'
+  | 'prefers-reduced-motion: reduce'
 
 export const WIDE_SCREEN = 'width >= 64rem'
 export const TOUCH = 'pointer: coarse'
 export const DARK_SYSTEM = 'prefers-color-scheme: dark'
+export const REDUCED_MOTION = 'prefers-reduced-motion: reduce'
 
 let active: MediaFeature[] = []
 const changes = new EventTarget()

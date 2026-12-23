@@ -1,10 +1,13 @@
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
 import { CrystalMark } from '@/components/crystal-mark'
+import { ROUND } from '@/components/crystal/inspection'
+import { TurningCrystal } from '@/components/crystal/turning-crystal'
 import { ThemeMenu } from '@/components/theme-menu'
 import { GomokuCover } from '@/games/gomoku/cover'
 import { loadGomokuPage } from '@/games/gomoku/load'
 import { useDocumentTitle } from '@/hooks/use-document-title'
+import { useHoverOrTap } from '@/hooks/use-hover-or-tap'
 
 export function CatalogPage() {
   useDocumentTitle('Crystal Games')
@@ -58,9 +61,13 @@ function GomokuCard() {
 }
 
 function ComingSoonCard() {
+  const [isPointedAt, pointerProps] = useHoverOrTap(ROUND * 1000)
   return (
-    <section className="flex flex-col items-center justify-center rounded-xl border border-dashed border-input/60 px-6 py-10 text-center">
-      <CrystalMark className="size-10 text-muted-foreground" />
+    <section
+      className="flex flex-col items-center justify-center rounded-xl border border-dashed border-input/60 px-6 py-10 text-center"
+      {...pointerProps}
+    >
+      <TurningCrystal isTurning={isPointedAt} className="size-16" />
       <h2 className="mt-4 text-base font-medium">更多内容敬请期待</h2>
       <p className="mt-2 text-sm/6 text-balance text-muted-foreground">
         “面包会有的，牛奶会有的，一切都会有的。”
