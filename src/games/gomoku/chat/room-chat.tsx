@@ -1,5 +1,6 @@
 import type { PlayerView } from '@shared/gomoku/protocol'
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
+import { useLostFocus } from '@/hooks/use-lost-focus'
 import { useGomokuState } from '../client/react'
 import { Spectators } from '../room/spectators'
 import { ChatComposer } from './chat-composer'
@@ -23,18 +24,25 @@ export function RoomChat({ selfId, spectators, playTitle, isInline }: RoomChatPr
   // Kept here, because the sheet can close and open again before the server has answered.
   const [draft, setDraft] = useState('')
   const headingId = useId()
+  const logRef = useRef<HTMLDivElement>(null)
+  const barRef = useRef<HTMLButtonElement>(null)
+  // The last spectator can leave, the host can close the chat, and a window of another size can move
+  // it to another place, while the focus is there.
+  const focusProps = useLostFocus(() => (logRef.current ?? barRef.current)?.focus())
+  // Otherwise it would come up over the board by itself as soon as the window gets narrow again.
+  if (isInline && isOpen) setIsOpen(false)
 
   const audience = <Spectators spectators={spectators} selfId={selfId} />
   const conversation = (
     <>
-      <ChatLog messages={messages} selfId={selfId} />
+      <ChatLog logRef={logRef} messages={messages} selfId={selfId} />
       <ChatComposer draft={draft} setDraft={setDraft} />
     </>
   )
 
   if (isInline) {
     return (
-      <section aria-labelledby={headingId} className="room-chat">
+      <section aria-labelledby={headingId} className="room-chat" {...focusProps}>
         <div className="flex h-11 shrink-0 items-center justify-between pr-2 pl-4">
           <h2 id={headingId} className="text-xs font-medium text-muted-foreground">
             聊天
@@ -47,12 +55,14 @@ export function RoomChat({ selfId, spectators, playTitle, isInline }: RoomChatPr
   }
   return (
     <ChatSheet
+      barRef={barRef}
       isOpen={isOpen}
       onOpenChange={setIsOpen}
       lastMessage={messages.at(-1)}
       unreadCount={unreadCount}
       spectatorCount={spectators.length}
       playTitle={playTitle}
+      focusProps={focusProps}
     >
       <div className="px-2">{audience}</div>
       {conversation}

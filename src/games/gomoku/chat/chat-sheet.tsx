@@ -1,10 +1,13 @@
 import type { ChatMessage } from '@shared/gomoku/protocol'
 import { Eye, MessageCircle, X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
+import type { useLostFocus } from '@/hooks/use-lost-focus'
 
 interface ChatSheetProps {
+  /** The line that opens the chat. */
+  barRef: RefObject<HTMLButtonElement | null>
   isOpen: boolean
   onOpenChange: (isOpen: boolean) => void
   lastMessage: ChatMessage | undefined
@@ -12,17 +15,20 @@ interface ChatSheetProps {
   spectatorCount: number
   /** The state of play stays readable while the chat covers the board. */
   playTitle: string
+  focusProps: ReturnType<typeof useLostFocus>
   children: ReactNode
 }
 
 /** The chat on small screens: one line with the latest message that opens the rest. */
 export function ChatSheet({
+  barRef,
   isOpen,
   onOpenChange,
   lastMessage,
   unreadCount,
   spectatorCount,
   playTitle,
+  focusProps,
   children
 }: ChatSheetProps) {
   // The label takes the place of everything the bar shows.
@@ -33,8 +39,10 @@ export function ChatSheet({
   return (
     <Dialog.Root open={isOpen} onOpenChange={onOpenChange}>
       <Dialog.Trigger
+        ref={barRef}
         aria-label={label.join('，')}
         className="room-chat-bar flex h-12 items-center gap-2.5 border-t px-4 text-sm text-muted-foreground"
+        {...focusProps}
       >
         <MessageCircle aria-hidden className="size-4 shrink-0" />
         <span className="grow truncate text-left">
@@ -61,6 +69,7 @@ export function ChatSheet({
             event.preventDefault()
             if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
           }}
+          {...focusProps}
         >
           <div className="flex items-center gap-3 border-b py-1 pr-2 pl-4">
             <Dialog.Title className="text-sm font-semibold">聊天</Dialog.Title>

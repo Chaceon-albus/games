@@ -1,7 +1,8 @@
 import type { ChatMessage } from '@shared/gomoku/protocol'
 import { ArrowDown } from 'lucide-react'
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Button } from '@/components/ui/button'
+import { useLostFocus } from '@/hooks/use-lost-focus'
 import { cn } from '@/lib/utils'
 
 const BOTTOM_TOLERANCE_PX = 24
@@ -14,6 +15,13 @@ const SETTLED_MS = 200
 
 const TIME_FORMAT = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
 
+interface ChatLogProps {
+  /** For whoever has to hand the keyboard over to the log. */
+  logRef: RefObject<HTMLDivElement | null>
+  messages: ChatMessage[]
+  selfId?: string
+}
+
 interface Place {
   isAtBottom: boolean
   /** The first message in view. An empty log has none. */
@@ -24,8 +32,7 @@ interface Place {
   depth: number
 }
 
-export function ChatLog({ messages, selfId }: { messages: ChatMessage[]; selfId?: string }) {
-  const logRef = useRef<HTMLDivElement>(null)
+export function ChatLog({ logRef, messages, selfId }: ChatLogProps) {
   // Someone reading further up is left alone until they come back down.
   const [isAtBottom, setIsAtBottom] = useState(true)
   const placeRef = useRef<Place | null>(null)
@@ -33,6 +40,8 @@ export function ChatLog({ messages, selfId }: { messages: ChatMessage[]; selfId?
   const nextPlaceRef = useRef<Place | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   const lastId = messages.at(-1)?.id
+  // The button goes away as soon as the end is in view, however the reader has got there.
+  const focusProps = useLostFocus(() => logRef.current?.focus())
 
   const acceptPlace = () => {
     const place = nextPlaceRef.current
@@ -102,7 +111,7 @@ export function ChatLog({ messages, selfId }: { messages: ChatMessage[]; selfId?
   }, [logRef])
 
   return (
-    <div className="relative min-h-0 grow">
+    <div className="relative min-h-0 grow" {...focusProps}>
       <div
         ref={logRef}
         role="log"

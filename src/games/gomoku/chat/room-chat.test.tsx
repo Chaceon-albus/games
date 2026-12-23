@@ -241,6 +241,33 @@ describe('chat beside the board', () => {
     expect(log().scrollTop).toBe(100)
   })
 
+  it('takes a reader back to the newest message, and the keyboard with them', async () => {
+    const { user } = renderWide(room, { chat: [chatMessage(RIVAL, '你好')] })
+    vi.spyOn(log(), 'scrollHeight', 'get').mockReturnValue(500)
+    const button = () => screen.getByRole('button', { name: '回到最新消息' })
+
+    await scrollTo(100)
+    await user.click(button())
+    expect(log().scrollTop).toBe(500)
+    expect(log()).toHaveFocus()
+
+    await scrollTo(100)
+    act(() => button().focus())
+    await scrollTo(500)
+    expect(log()).toHaveFocus()
+  })
+
+  it('keeps the keyboard when the focused part goes away', async () => {
+    const { user, updateRoom } = renderWide({ ...room, spectators: [player('小蓝')] })
+    act(() => screen.getByRole('button', { name: '1 人观战' }).focus())
+    updateRoom({ spectators: [] })
+    expect(log()).toHaveFocus()
+
+    await user.click(field())
+    updateRoom({ config: { ...room.config, disableChat: true } })
+    expect(log()).toHaveFocus()
+  })
+
   it('sends a message with Enter and clears the field', async () => {
     const { client, user } = renderWide(room)
     await user.type(field(), '  请多指教 {Enter}')
@@ -314,6 +341,29 @@ describe('chat beside the board', () => {
     renderWide({ ...room, config: { ...room.config, disableChat: true } })
     expect(field()).toBeDisabled()
     expect(field()).toHaveAttribute('placeholder', '房间已禁用聊天')
+  })
+})
+
+describe('chat in a window that changes its size', () => {
+  it('keeps the keyboard', async () => {
+    setMedia(WIDE_SCREEN)
+    const { user } = renderGomoku(inRoom(room))
+    await user.click(field())
+    act(() => setMedia())
+    expect(chatBar()).toHaveFocus()
+    act(() => setMedia(WIDE_SCREEN))
+    expect(log()).toHaveFocus()
+  })
+
+  it('does not come up over the board again by itself', async () => {
+    const { user } = renderGomoku(inRoom(room))
+    await user.click(chatBar())
+    await user.click(field())
+    act(() => setMedia(WIDE_SCREEN))
+    expect(log()).toHaveFocus()
+    act(() => setMedia())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(chatBar()).toHaveFocus()
   })
 })
 
