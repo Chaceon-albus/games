@@ -16,7 +16,6 @@
 
 .room-layout {
   --board-radius: 0px;
-  --board-thickness: 4px;
   --coordinates: hidden;
   --rim: 0.15;
   /* In a narrow window that is wider than high, one still sees the whole board. */
@@ -166,7 +165,7 @@
   @container room (width >= 35rem) {
     .room-layout {
       --board-radius: 0.375rem;
-      --board-space: min(100svh - 0.75rem, 100cqw - 17rem);
+      --board-space: min(100svh - 0.5rem, 100cqw - 17rem);
       --bowl-size: 2.25rem;
       --badge: 1.125rem;
       --seal-size: 1.25rem;
@@ -199,10 +198,6 @@
       min-height: 3.25rem;
       align-self: center;
     }
-    /* Fades in beside the board, whose shadow would otherwise end at an edge. */
-    .room-notice {
-      background: linear-gradient(90deg, transparent, var(--background) 1rem);
-    }
     .room-actions {
       padding: 0 0.25rem;
     }
@@ -231,9 +226,9 @@
     --board-radius: 0.375rem;
     --coordinates: visible;
     --rim: 0.4;
-    --board-height: calc(100svh - 7.5rem - var(--board-thickness));
+    --board-height: calc(100svh - 7.5rem);
     --board-space: min(49rem, var(--board-height), 100cqw - var(--panel) - 4.75rem);
-    --card-shadow: 0 1px 2px color-mix(in oklab, var(--board-shade) 50%, transparent);
+    --card-shadow: 0 1px 2px var(--shade);
     --bowl-size: 3rem;
     --badge: 1.25rem;
     --seal-size: 1.5rem;
@@ -256,11 +251,6 @@
       'board actions' auto
       'board .' 1rem
       'board chat' minmax(12rem, 1fr) / auto var(--panel);
-  }
-  /* The cards beside it end where its front does. */
-  .room-main > .board {
-    align-self: start;
-    margin-bottom: var(--board-thickness);
   }
   /* The card behind the match */
   .room-main::before {

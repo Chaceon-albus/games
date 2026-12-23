@@ -1,8 +1,8 @@
 /*
  * The board is a whole number of device pixels per cell, so the grid lines are equally far apart. The
  * layout around it sets --board-space, the side of the square it may take up, --rim, the wood beyond
- * the outer cells as a share of a cell, --board-thickness, how much of its front shows below that
- * square, and --coordinates: `visible` where the rim has room for them, `hidden` elsewhere.
+ * the outer cells as a share of a cell, and --coordinates: `visible` where the rim has room for them,
+ * `hidden` elsewhere.
  */
 .board {
   --exact-cell: calc(var(--board-space) / (15 + 2 * var(--rim)));
@@ -15,12 +15,8 @@
   padding: calc(var(--cell) * var(--rim));
   border-radius: var(--board-radius);
   box-shadow:
-    inset 0 1px 0 var(--board-shine),
-    inset 0 0 0 1px color-mix(in oklab, var(--board-edge) 45%, transparent),
-    0 1px 0 var(--board-side-lit),
-    0 var(--board-thickness) 0 var(--board-side),
-    0 6px 8px var(--board-shade),
-    0 14px 28px color-mix(in oklab, var(--board-shade) 60%, transparent);
+    inset 0 0 0 1px color-mix(in oklab, var(--board-edge) 60%, transparent),
+    0 1px 2px var(--shade);
 }
 @supports (width: round(down, 1px, 1px)) {
   .board {
