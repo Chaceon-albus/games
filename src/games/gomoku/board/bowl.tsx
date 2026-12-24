@@ -1,7 +1,7 @@
 import type { StoneColor } from '@shared/gomoku/protocol'
 import { useId } from 'react'
 import { cn } from '@/lib/utils'
-import { Glaze, shapeOf, StoneShapes } from './stone-shapes'
+import { Glaze, StoneShapes } from './stone-shapes'
 
 /** A pile of stones seen from above, the lower ones first. */
 const PILE: [x: number, y: number][] = [
@@ -104,7 +104,7 @@ function Pile({ color }: { color: StoneColor }) {
       {PILE.map(([x, y], index) => (
         <use
           key={index}
-          href={`#${id}${shapeOf({ row: 0, col: index, player: color })}`}
+          href={`#${id}${color}`}
           transform={`translate(${x} ${y}) scale(${STONE_SCALE})`}
         />
       ))}

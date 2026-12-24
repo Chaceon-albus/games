@@ -2,7 +2,7 @@ import type { Move, StoneColor } from '@shared/gomoku/protocol'
 import { Fragment, useId, type CSSProperties } from 'react'
 import { cn } from '@/lib/utils'
 import { compareCoords } from './coordinates'
-import { shapeOf, StoneShapes } from './stone-shapes'
+import { StoneShapes } from './stone-shapes'
 import './stone.css'
 
 export interface PlacedStone extends Move {
@@ -26,7 +26,7 @@ export function Stones({ stones }: { stones: PlacedStone[] }) {
             {/* Neither the grid nor those shadows show through. A larger disc would show as a rim. */}
             {stone.state === 'faded' && <circle cx={x} cy={y} r={0.455} fill="var(--board)" />}
             <use
-              href={`#${id}${shapeOf(stone)}`}
+              href={`#${id}${stone.player}`}
               x={x}
               y={y}
               className="stone"
