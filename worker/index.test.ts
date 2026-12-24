@@ -1,17 +1,30 @@
-import { MAX_HTTP_BODY_BYTES, TICKET_TTL_MS } from '@shared/gomoku/limits'
-import { PROTOCOL_VERSION } from '@shared/gomoku/protocol'
+import { MAX_HTTP_BODY_BYTES, ROOM_ACTION_INTERVAL_MS, TICKET_TTL_MS } from '@shared/gomoku/limits'
+import { DEFAULT_ROOM_CONFIG, PROTOCOL_VERSION } from '@shared/gomoku/protocol'
 import { reset } from 'cloudflare:test'
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import app from './index'
 import { GomokuLobby } from './lobby/lobby'
-import { captureErrors } from './test/faults'
-import { openRoom, ORIGIN, Player, playMoves, post, registration, startMatch } from './test/players'
+import { blockRooms, captureErrors } from './test/faults'
+import {
+  advance,
+  newRequestId,
+  openRoom,
+  ORIGIN,
+  Player,
+  playMoves,
+  post,
+  registration,
+  startMatch
+} from './test/players'
 
-const POST_ROUTES = ['register', 'verify', 'ticket', 'logout']
+const POST_ROUTES = ['register', 'verify', 'ticket', 'enter', 'leave', 'logout']
 
 beforeEach(() => reset())
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
 function get(path: string, init?: RequestInit) {
   return exports.default.fetch(new Request(`${ORIGIN}${path}`, init))
@@ -46,6 +59,7 @@ describe('API routes', () => {
     ['POST', '/api/v1/ping', 'GET, HEAD'],
     ['GET', '/api/v1/gomoku/register', 'POST'],
     ['DELETE', '/api/v1/gomoku/logout', 'POST'],
+    ['POST', '/api/v1/gomoku/rooms', 'GET, HEAD'],
     ['POST', '/ws/gomoku', 'GET, HEAD']
   ])('refuses %s %s', async (method, path, allowed) => {
     const response = await get(path, { method })
@@ -99,15 +113,29 @@ describe('API routes', () => {
     ['ticket', undefined],
     ['ticket', { target: 'somewhere' }],
     ['ticket', { target: 'room' }],
-    ['ticket', { target: 'room', roomId: '12345' }]
+    ['ticket', { target: 'room', roomId: '12345' }],
+    ['enter', undefined],
+    ['enter', { action: 'leave_room' }],
+    ['enter', { action: 'join_room', data: { roomId: '12345' } }],
+    ['enter', { action: 'join_room', data: { roomId: '123456' }, playerId: undefined }],
+    ['enter', { action: 'join_room', data: { roomId: '123456' }, requestId: 'x' }],
+    ['enter', { action: 'create_room', data: { name: ' ', config: DEFAULT_ROOM_CONFIG } }],
+    ['enter', { action: 'create_room', data: { name: '房间', config: { disableChat: true } } }],
+    ['leave', undefined],
+    ['leave', { playerId: '甲' }],
+    ['leave', { requestId: undefined }]
   ])('refuse a malformed body for %s: %j', async (route, body) => {
-    const { cookie } = await Player.register('甲')
-    await expectError(await post(route, { body, cookie }), 400, 'INVALID_PAYLOAD')
+    const { playerId, cookie } = await Player.register('甲')
+    const isVisit = typeof body === 'object' && (route === 'enter' || route === 'leave')
+    const base = { action: 'leave_room', requestId: newRequestId(), playerId }
+    const sent = isVisit ? { ...base, ...body } : body
+    await expectError(await post(route, { body: sent, cookie }), 400, 'INVALID_PAYLOAD')
   })
 
   it('answer with 503 when the lobby cannot be reached, and keep the cookie', async () => {
     captureErrors()
-    const { cookie } = await Player.register('甲')
+    const player = await Player.register('甲')
+    const { cookie } = player
     const unreachable = async () => {
       throw new Error('The lobby is out of reach')
     }
@@ -115,9 +143,18 @@ describe('API routes', () => {
     vi.spyOn(GomokuLobby.prototype, 'verify').mockImplementation(unreachable)
     vi.spyOn(GomokuLobby.prototype, 'issueTicket').mockImplementation(unreachable)
     vi.spyOn(GomokuLobby.prototype, 'logout').mockImplementation(unreachable)
-    for (const route of POST_ROUTES) {
-      const body = { ...registration('乙'), target: 'lobby' }
-      const response = await post(route, { body, cookie })
+    vi.spyOn(GomokuLobby.prototype, 'enter').mockImplementation(unreachable)
+    vi.spyOn(GomokuLobby.prototype, 'leave').mockImplementation(unreachable)
+    vi.spyOn(GomokuLobby.prototype, 'listRooms').mockImplementation(unreachable)
+    const visit = { requestId: newRequestId(), playerId: player.playerId }
+    const bodies: Record<string, object> = {
+      register: registration('乙'),
+      ticket: { target: 'lobby' },
+      enter: { ...visit, action: 'join_room', data: { roomId: '123456' } },
+      leave: { ...visit, action: 'leave_room' }
+    }
+    const responses = POST_ROUTES.map(route => post(route, { body: bodies[route], cookie }))
+    for (const response of await Promise.all([...responses, player.requestRooms()])) {
       expect(response.headers.get('Set-Cookie')).toBeNull()
       await expectError(response, 503, 'INTERNAL_ERROR')
     }
@@ -237,6 +274,55 @@ describe('the session', () => {
     await expectError(room, 409, 'NOT_ROOM_MEMBER')
   })
 
+  it('is needed for the list of rooms, and so is the version of this server', async () => {
+    const player = await Player.register('甲')
+    const response = await player.requestRooms()
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(response.headers.get('Set-Cookie')).toBeNull()
+    expect(await response.json()).toEqual({ playerId: player.playerId, rooms: [] })
+
+    for (const version of [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, '', 'x']) {
+      await expectError(await player.requestRooms(version), 400, 'PROTOCOL_MISMATCH')
+    }
+    const path = `/api/v1/gomoku/rooms?protocolVersion=${PROTOCOL_VERSION}`
+    await expectError(await get(path), 401, 'INVALID_SESSION')
+    await player.logout()
+    await expectError(await player.requestRooms(), 401, 'INVALID_SESSION')
+  })
+
+  it('is needed to enter a room and to leave it', async () => {
+    captureErrors()
+    vi.setSystemTime(Date.now())
+    const player = await Player.register('甲')
+    const { playerId, cookie } = player
+    const requestId = newRequestId()
+    const data = { name: '房间', config: DEFAULT_ROOM_CONFIG }
+    const create = { action: 'create_room', requestId, data, playerId }
+    const leave = { action: 'leave_room', requestId, playerId }
+    await expectError(await post('enter', { body: create }), 401, 'INVALID_SESSION')
+    await expectError(await post('leave', { body: leave }), 401, 'INVALID_SESSION')
+
+    const entered = await post('enter', { body: create, cookie })
+    expect(await entered.json()).toEqual({
+      roomId: await player.roomId(),
+      ticket: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+      expiresInMs: TICKET_TTL_MS
+    })
+    const again = { ...create, requestId: newRequestId() }
+    await expectError(await post('enter', { body: again, cookie }), 429, 'RATE_LIMITED')
+    advance(ROOM_ACTION_INTERVAL_MS)
+    await expectError(await post('enter', { body: again, cookie }), 409, 'ALREADY_IN_ROOM')
+
+    const leaving = { ...leave, requestId: newRequestId() }
+    const unblock = blockRooms()
+    await expectError(await post('leave', { body: leaving, cookie }), 503, 'ROOM_UNAVAILABLE')
+    unblock()
+    const left = await post('leave', { body: leaving, cookie })
+    expect([left.status, await left.text()]).toEqual([204, ''])
+    expect([entered, left].map(({ headers }) => headers.get('Set-Cookie'))).toEqual([null, null])
+  })
+
   it('never shows its token in a response body', async () => {
     const player = await Player.register('甲')
     const token = player.cookie.split('=')[1]!
@@ -244,6 +330,8 @@ describe('the session', () => {
       const response = await post(route, { body: { target: 'lobby' }, cookie: player.cookie })
       expect(await response.text()).not.toContain(token)
     }
+    expect(await (await player.requestRooms()).text()).not.toContain(token)
+    expect(JSON.stringify(await player.reserveNew())).not.toContain(token)
   })
 })
 
@@ -303,6 +391,22 @@ describe('rate limits', () => {
     expect((await request('192.0.2.2')).status).not.toBe(429)
     expect((await request()).status).not.toBe(429)
     expect(keys).toEqual(['192.0.2.1', '192.0.2.2', 'unknown'])
+  })
+
+  it('cover the list of rooms separately, so that looking at it keeps nobody from playing', async () => {
+    const { cookie } = await Player.register('甲')
+    const { keys, limiter } = exhausted('192.0.2.1')
+    const request = (route: string, bindings: object) =>
+      app.request(
+        `${ORIGIN}/api/v1/gomoku/${route}`,
+        { headers: { 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie } },
+        { ...env, ...bindings }
+      )
+    const rooms = `rooms?protocolVersion=${PROTOCOL_VERSION}`
+    await expectError(await request(rooms, { ROOMS_LIMITER: limiter }), 429, 'RATE_LIMITED')
+    expect((await request(rooms, { API_LIMITER: limiter })).status).toBe(200)
+    expect((await request('ticket', { ROOMS_LIMITER: limiter })).status).toBe(405)
+    expect(keys).toEqual(['192.0.2.1'])
   })
 
   it('cover socket upgrades separately', async () => {

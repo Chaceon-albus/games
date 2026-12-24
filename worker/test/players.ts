@@ -1,9 +1,14 @@
 // Drives the Worker the way browsers do: over HTTP and WebSockets, with a cookie per player.
 import {
   DEFAULT_ROOM_CONFIG,
+  enterResponseSchema,
   PROTOCOL_VERSION,
+  roomsResponseSchema,
   serverFrameSchema,
   type ChatMessage,
+  type EnterResponse,
+  type ErrorResponse,
+  type LobbyRoom,
   type RegisterRequest,
   type RequestAction,
   type RoomConfig,
@@ -48,6 +53,11 @@ export function advance(ms: number): void {
 let requestCount = 0
 export function newRequestId(): string {
   return `request-${++requestCount}`
+}
+
+/** The code of a request that was refused. */
+export async function errorCode(response: Response): Promise<string> {
+  return (await response.json<ErrorResponse>()).error.code
 }
 
 type Outcome = Extract<ServerFrame, { type: 'action_ack' | 'error_message' }>
@@ -237,48 +247,85 @@ export class Player {
   }
 
   /** Opens a socket and authenticates, whatever comes of it. */
-  async connect(roomId?: string): Promise<TestSocket> {
-    const ticket = await this.ticket(roomId)
+  async connect(roomId?: string, ticket?: string): Promise<TestSocket> {
+    ticket ??= await this.ticket(roomId)
     const socket = await TestSocket.open(roomId)
     socket.authenticate(ticket)
     return socket
   }
 
+  /** Opens a socket to the lobby, as only pages of earlier releases do. */
   async enterLobby(): Promise<TestSocket> {
     const socket = await this.connect()
     await socket.until('the room list', () => socket.roomLists.length > 0)
     return socket
   }
 
-  async enterRoom(roomId: string): Promise<TestSocket> {
-    const socket = await this.connect(roomId)
+  async enterRoom(roomId: string, ticket?: string): Promise<TestSocket> {
+    const socket = await this.connect(roomId, ticket)
     await socket.until('the first snapshot', () => socket.snapshots.length > 0)
     return socket
   }
 
-  /** Reserves a new room without entering it. */
-  async createRoom(config: Partial<RoomConfig> = {}): Promise<string> {
-    const lobby = await this.enterLobby()
-    const data = { name: '测试房间', config: { ...DEFAULT_ROOM_CONFIG, ...config } }
-    const requestId = newRequestId()
-    expect(await lobby.request('create_room', data, requestId)).toBe('ok')
-    const [ack] = lobby.outcomes(requestId)
-    lobby.close()
-    return (ack!.data as { roomId: string }).roomId
+  requestRooms(protocolVersion: unknown = PROTOCOL_VERSION): Promise<Response> {
+    const url = `${API}/rooms?protocolVersion=${protocolVersion}`
+    return exports.default.fetch(new Request(url, { headers: { Cookie: this.cookie } }))
   }
 
-  async reserve(roomId: string): Promise<void> {
-    const lobby = await this.enterLobby()
-    await lobby.until('the room in the list', () =>
-      lobby.roomLists.at(-1)!.some(room => room.id === roomId)
-    )
-    expect(await lobby.request('join_room', { roomId })).toBe('ok')
-    lobby.close()
+  /** The list of rooms, as this player sees it in the lobby. */
+  async rooms(): Promise<LobbyRoom[]> {
+    const response = await this.requestRooms()
+    expect(response.status).toBe(200)
+    const { playerId, rooms } = roomsResponseSchema.parse(await response.json())
+    expect(playerId).toBe(this.playerId)
+    return rooms
+  }
+
+  /** Asks the lobby for a place in a room. Returns its answer, or the code of its refusal. */
+  async enter(
+    data: { roomId: string } | { name: string; config: RoomConfig },
+    requestId = newRequestId()
+  ): Promise<EnterResponse | string> {
+    const action = 'roomId' in data ? 'join_room' : 'create_room'
+    const body = { playerId: this.playerId, action, requestId, data }
+    const response = await post('enter', { body, cookie: this.cookie })
+    return response.ok ? enterResponseSchema.parse(await response.json()) : errorCode(response)
+  }
+
+  /** Leaves through the lobby. Returns `ok` or the code of its refusal. */
+  async leave(requestId = newRequestId()): Promise<string> {
+    const body = { playerId: this.playerId, action: 'leave_room', requestId }
+    const response = await post('leave', { body, cookie: this.cookie })
+    return response.status === 204 ? 'ok' : errorCode(response)
+  }
+
+  private async expectPlace(data: Parameters<Player['enter']>[0]): Promise<EnterResponse> {
+    const answer = await this.enter(data)
+    if (typeof answer === 'string') throw new Error(`Refused with ${answer}`)
+    return answer
+  }
+
+  /** Reserves a new room without going there. */
+  reserveNew(config: Partial<RoomConfig> = {}): Promise<EnterResponse> {
+    return this.expectPlace({ name: '测试房间', config: { ...DEFAULT_ROOM_CONFIG, ...config } })
+  }
+
+  async createRoom(config?: Partial<RoomConfig>): Promise<string> {
+    return (await this.reserveNew(config)).roomId
+  }
+
+  /** Reserves a place without going there. */
+  async reserve(roomId: string): Promise<EnterResponse> {
+    const isListed = async () => {
+      expect((await this.rooms()).map(room => room.id)).toContain(roomId)
+    }
+    await vi.waitFor(isListed, { interval: 5 })
+    return this.expectPlace({ roomId })
   }
 
   async join(roomId: string): Promise<TestSocket> {
-    await this.reserve(roomId)
-    return this.enterRoom(roomId)
+    const { ticket } = await this.reserve(roomId)
+    return this.enterRoom(roomId, ticket)
   }
 }
 
@@ -299,8 +346,9 @@ export async function openRoom(
   for (const nickname of nicknames) {
     const player = await Player.register(nickname)
     if (players.length === 0) {
-      roomId = await player.createRoom(config)
-      sockets.push(await player.enterRoom(roomId))
+      const entry = await player.reserveNew(config)
+      roomId = entry.roomId
+      sockets.push(await player.enterRoom(roomId, entry.ticket))
     } else {
       sockets.push(await player.join(roomId))
     }

@@ -10,17 +10,20 @@ const ENVIRONMENTS = {
   development: {
     name: 'crystal-games-dev',
     apiLimiter: rateLimit('71001', 6000),
-    socketLimiter: rateLimit('71002', 3000)
+    socketLimiter: rateLimit('71002', 3000),
+    roomsLimiter: rateLimit('71003', 30000)
   },
   preview: {
     name: 'crystal-games-preview',
     apiLimiter: rateLimit('72001', 60),
-    socketLimiter: rateLimit('72002', 30)
+    socketLimiter: rateLimit('72002', 30),
+    roomsLimiter: rateLimit('72003', 300)
   },
   production: {
     name: 'crystal-games',
     apiLimiter: rateLimit('73001', 60),
-    socketLimiter: rateLimit('73002', 30)
+    socketLimiter: rateLimit('73002', 30),
+    roomsLimiter: rateLimit('73003', 300)
   }
 }
 
@@ -40,7 +43,7 @@ export default defineConfig(({ mode = 'development' }) => {
   if (!environment) {
     throw new Error(`The mode "${mode}" has no environment. Use the scripts in package.json.`)
   }
-  const { name, apiLimiter, socketLimiter } = ENVIRONMENTS[environment]
+  const { name, apiLimiter, socketLimiter, roomsLimiter } = ENVIRONMENTS[environment]
 
   return {
     worker: {
@@ -60,7 +63,8 @@ export default defineConfig(({ mode = 'development' }) => {
         ENVIRONMENT: bindings.text(environment),
         ASSETS: bindings.assets(),
         API_LIMITER: apiLimiter,
-        SOCKET_LIMITER: socketLimiter
+        SOCKET_LIMITER: socketLimiter,
+        ROOMS_LIMITER: roomsLimiter
       }
     }
   }

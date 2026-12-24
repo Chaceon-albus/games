@@ -525,10 +525,9 @@ describe('leaving', () => {
     expect(await sockets[0]!.request('leave_room')).toBe('ok')
     expect(await sockets[0]!.untilClosed()).toEqual(CLOSE.LEFT_ROOM)
     expect(await hasStorage(roomId)).toBe(false)
-    const lobby = await players[0]!.enterLobby()
-    expect(lobby.roomLists).toEqual([[]])
+    expect(await players[0]!.rooms()).toEqual([])
     advance(ROOM_ACTION_INTERVAL_MS)
-    expect(await lobby.request('join_room', { roomId })).toBe('ROOM_NOT_FOUND')
+    expect(await players[0]!.enter({ roomId })).toBe('ROOM_NOT_FOUND')
   })
 
   it('works while the lobby is out of reach, which hears of it later', async () => {
@@ -830,8 +829,7 @@ describe('admission', () => {
     const socket = await player.connect(roomId)
     await redemption.untilHeld()
 
-    const lobby = await player.enterLobby()
-    expect(await lobby.request('leave_room')).toBe('ok')
+    expect(await player.leave()).toBe('ok')
     redemption.release()
     expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_UNAVAILABLE)
     expect(socket.frames).toMatchObject([{ data: { code: 'NOT_ROOM_MEMBER' } }])
@@ -1066,8 +1064,7 @@ describe('admission', () => {
     const { players, sockets } = await openRoom(['甲'])
     const unblock = blockReports()
     expect(await sockets[0]!.request('leave_room')).toBe('ok')
-    const lobby = await players[0]!.enterLobby()
-    expect(await lobby.request('leave_room')).toBe('ok')
+    expect(await players[0]!.leave()).toBe('ok')
     expect(await hasStorage('424242')).toBe(true)
     unblock()
 
@@ -1153,8 +1150,7 @@ describe('a lost connection', () => {
     expect(opponent!.state).toMatchObject({ status: 'waiting', winner: '', matchId: null })
     expect(opponent!.systemTexts).toContain('【甲】由于掉线超时被移出房间。')
     expect(await table.players[0]!.roomId()).toBeNull()
-    const lobby = await table.players[0]!.enterLobby()
-    expect(lobby.roomLists[0]).toMatchObject([{ id: table.roomId, playerCount: 1 }])
+    expect(await table.players[0]!.rooms()).toMatchObject([{ id: table.roomId, playerCount: 1 }])
   })
 
   it('cannot be made good after the deadline, however late the alarm is', async () => {

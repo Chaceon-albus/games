@@ -75,8 +75,9 @@ it('charges one row for every request that succeeds in a match, and none for oth
   const table = await openRoom(['甲', '乙', '丙'])
   const [host, opponent, spectator] = table.sockets
   await startMatch(table)
-  const watcher = await (await Player.register('旁观者')).enterLobby()
-  await watcher.until('the match', () => watcher.roomLists.at(-1)?.[0]?.status === 'playing')
+  await vi.waitFor(async () => {
+    expect(await table.players[0]!.rooms()).toMatchObject([{ status: 'playing' }])
+  })
   const lobby = await countRows(lobbyStub())
   const room = await countRows(roomStub(table.roomId))
   await playMoves(table, [
@@ -106,19 +107,18 @@ it('charges a player a handful of rows for a visit', async () => {
   const player = await Player.register('乙')
   // The session and its two indexes
   expect(lobby.written()).toBe(3)
-  const socket = await player.enterLobby()
-  // The ticket comes and goes.
-  expect(lobby.written()).toBe(2)
-  socket.close()
 
   const { roomId, sockets } = await openRoom(['丙'])
-  await player.reserve(roomId)
-  const room = await countRows(roomStub(roomId))
+  await vi.waitFor(async () => expect(await player.rooms()).toHaveLength(1))
   await vi.waitFor(() => expect(lobby.written()).toBe(0))
-  const visit = await player.enterRoom(roomId)
+  const { ticket } = await player.reserve(roomId)
+  // The membership, the request and the ticket. The alarm for the first member serves this one, too.
+  expect(lobby.written()).toBe(3)
+  const room = await countRows(roomStub(roomId))
+  const visit = await player.enterRoom(roomId, ticket)
   await settle([...sockets, visit])
-  // The ticket, the longer reservation, its confirmation and the summary
-  await untilWritten(lobby.written, 5)
+  // The end of the ticket, the longer reservation, its confirmation and the summary
+  await untilWritten(lobby.written, 4)
   // The new member, and that the lobby knows
   await untilWritten(room.written, 2)
   expect(await visit.request('leave_room')).toBe('ok')
@@ -127,8 +127,19 @@ it('charges a player a handful of rows for a visit', async () => {
   expect(lobby.written()).toBe(2)
 })
 
-// Every open page does this every two to three minutes, see CONNECTION_RENEWAL_MS.
-it('charges three rows for renewing the connection to a room, and two in the lobby', async () => {
+it('charges nothing for the list of rooms, however often somebody looks at it', async () => {
+  await openRoom(['甲'])
+  const player = await Player.register('乙')
+  await vi.waitFor(async () => expect(await player.rooms()).toHaveLength(1))
+  const { read, written } = await countRows(lobbyStub())
+  for (let count = 0; count < 10; count++) await player.rooms()
+  expect(written()).toBe(0)
+  // One for the session each time
+  expect(read()).toBe(10)
+})
+
+// Every open page of a room does this every two to three minutes, see CONNECTION_RENEWAL_MS.
+it('charges three rows for renewing the connection to a room', async () => {
   const table = await openRoom(['甲', '乙'])
   await startMatch(table)
   const [host, opponent] = table.sockets
@@ -140,13 +151,6 @@ it('charges three rows for renewing the connection to a room, and two in the lob
   // The ticket comes and goes.
   await untilWritten(lobby.written, 2)
   await untilWritten(room.written, 1)
-
-  const player = await Player.register('丙')
-  const former = await player.enterLobby()
-  lobby.written()
-  await player.enterLobby()
-  await former.untilClosed()
-  expect(lobby.written()).toBe(2)
 })
 
 // The README derives from this what a room costs in a day without any action. That is why the times

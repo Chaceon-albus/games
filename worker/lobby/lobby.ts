@@ -11,6 +11,7 @@ import {
   lobbyClientFrameSchema,
   PROTOCOL_VERSION,
   type LobbyClientFrame,
+  type LobbyRoom,
   type ServerFrame,
   type TicketRequest,
   type VerifyResponse
@@ -37,6 +38,9 @@ const ALARM_BATCH_SIZE = 32
 type EnterFrame = Extract<LobbyClientFrame, { action: 'create_room' | 'join_room' }>
 type LeaveFrame = Extract<LobbyClientFrame, { action: 'leave_room' }>
 
+/** Names the room if the player has a place there now. */
+type VisitChange = { ok: true; roomId?: string } | Refusal
+
 interface EndedSession {
   playerId: string
   /** The visit that the player's room has to be told to end. */
@@ -45,6 +49,9 @@ interface EndedSession {
 
 /**
  * The authority on who a player is and which single room they belong to.
+ *
+ * Pages ask for the list of rooms now and then. Those of earlier releases have a socket for it, which
+ * is all that the sockets here are for.
  *
  * A membership starts as a reservation, and only a report from its room confirms it. Rooms and
  * lobby can each miss a message from the other, so whatever is waiting for an answer has a deadline
@@ -60,8 +67,8 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
     () => this.store.nextDeadline(),
     error => this.fail('Setting or handling the alarm', error)
   )
-  /** The room list as the sockets know it. */
-  private roomList = this.renderRoomList()
+  /** The list as everybody may see it. Kept in memory, because it is asked for all the time. */
+  private rooms = this.store.listRooms()
 
   // Calls from the Worker
 
@@ -113,17 +120,80 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
       return this.store.transaction(() => {
         const player = this.store.useSession(tokenHash, now)
         if (!player) return refuse('INVALID_SESSION', 'No valid session')
-        let membershipId: string | null = null
         if (target.target === 'room') {
-          const membership = this.store.findMembership(player.playerId)
-          if (membership?.roomId !== target.roomId || membership.state === 'releasing') {
-            return refuse('NOT_ROOM_MEMBER', 'Not a member of this room')
-          }
-          membershipId = membership.membershipId
+          return (
+            this.addRoomTicket(ticketHash, player.playerId, target.roomId, now) ?? {
+              ok: true,
+              ticket
+            }
+          )
         }
-        this.store.addTicket(ticketHash, player.playerId, membershipId, now)
+        this.store.addTicket(ticketHash, player.playerId, null, now)
         return { ok: true, ticket }
       })
+    })
+  }
+
+  private addRoomTicket(
+    ticketHash: string,
+    playerId: string,
+    roomId: string,
+    now: number
+  ): Refusal<'NOT_ROOM_MEMBER'> | null {
+    const membership = this.store.findMembership(playerId)
+    if (membership?.roomId !== roomId || membership.state === 'releasing') {
+      return refuse('NOT_ROOM_MEMBER', 'Not a member of this room')
+    }
+    this.store.addTicket(ticketHash, playerId, membership.membershipId, now)
+    return null
+  }
+
+  /** Everybody in the lobby calls this every few seconds, so it only reads the session. */
+  listRooms(
+    token: string
+  ): Promise<{ ok: true; playerId: string; rooms: LobbyRoom[] } | Refusal<'INVALID_SESSION'>> {
+    return this.perform('Listing the rooms', async () => {
+      const player = this.store.useSession(await digestCredential(token), Date.now())
+      if (!player) return refuse('INVALID_SESSION', 'No valid session')
+      return { ok: true, playerId: player.playerId, rooms: this.rooms }
+    })
+  }
+
+  /** Reserves a place in a room, and issues the ticket with which the player can go there at once. */
+  enter(
+    token: string,
+    playerId: string,
+    frame: EnterFrame
+  ): Promise<{ ok: true; roomId: string; ticket: string } | Refusal> {
+    return this.perform('Entering a room', async () => {
+      const ticket = createCredential()
+      const [tokenHash, ticketHash] = await Promise.all([
+        digestCredential(token),
+        digestCredential(ticket)
+      ])
+      if (this.store.useSession(tokenHash, Date.now())?.playerId !== playerId) {
+        return refuse('INVALID_SESSION', 'No valid session of this player')
+      }
+      const change = await this.changeVisit(playerId, frame)
+      if (!change.ok) return change
+      const roomId = change.roomId!
+      return this.store.transaction(() => {
+        // A request that is sent again can be about a visit that has ended since.
+        const refusal = this.addRoomTicket(ticketHash, playerId, roomId, Date.now())
+        return refusal ?? { ok: true, roomId, ticket }
+      })
+    })
+  }
+
+  /** The way out for a player whose way into the room failed. Usually the room itself is asked. */
+  leave(token: string, playerId: string, frame: LeaveFrame): Promise<{ ok: true } | Refusal> {
+    return this.perform('Leaving a room', async () => {
+      const tokenHash = await digestCredential(token)
+      if (this.store.useSession(tokenHash, Date.now())?.playerId !== playerId) {
+        return refuse('INVALID_SESSION', 'No valid session of this player')
+      }
+      const change = await this.changeVisit(playerId, frame)
+      return change.ok ? { ok: true } : change
     })
   }
 
@@ -245,7 +315,7 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
       type: 'authenticated',
       data: { protocolVersion: PROTOCOL_VERSION, connectionId, playerId, nickname, room: null }
     })
-    send(ws, this.roomList)
+    send(ws, this.roomListFrame)
   }
 
   /** A superseded socket is closed at once, so every established one is current. */
@@ -258,47 +328,62 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
     { playerId }: Connection,
     frame: LobbyClientFrame
   ): Reply | Promise<Reply> {
-    const now = Date.now()
-    if (!this.store.usePlayer(playerId, now)) {
+    if (!this.store.usePlayer(playerId, Date.now())) {
       return {
         ...refuse('INVALID_SESSION', 'The session has expired'),
         followUp: () => this.disconnect(ws, CLOSE.SESSION_REVOKED)
       }
     }
+    if (frame.action !== 'list_rooms') {
+      return this.changeVisit(playerId, frame, () => this.isEstablished(ws))
+    }
+    send(ws, this.roomListFrame)
+    return { ok: true }
+  }
+
+  // Visits
+
+  /**
+   * Begins or ends a visit, and does so once however often the request is sent. If it had to wait, it
+   * goes on only if `isStillWanted`.
+   */
+  private async changeVisit(
+    playerId: string,
+    frame: EnterFrame | LeaveFrame,
+    isStillWanted: () => boolean = () => true
+  ): Promise<VisitChange> {
+    const now = Date.now()
     const completed = this.store.findCompleted(playerId, frame)
     if (completed) return { ok: true, roomId: completed.roomId ?? undefined }
     // A request that is sent again must not be refused for coming too soon.
     const isAllowed =
       this.limiter.wasAllowedLast(playerId, frame) || this.limiter.allowAction(playerId, frame, now)
     if (!isAllowed) return refuse('RATE_LIMITED', 'Too soon after the last such action')
-    switch (frame.action) {
-      case 'list_rooms':
-        send(ws, this.roomList)
-        return { ok: true }
-      case 'leave_room':
-        return this.leaveRoom(playerId, frame, now)
-      case 'create_room':
-      case 'join_room':
-        return this.enterRoom(ws, playerId, frame)
-    }
+    return frame.action === 'leave_room'
+      ? this.leaveRoom(playerId, frame, now)
+      : this.enterRoom(playerId, frame, isStillWanted)
   }
 
-  private async enterRoom(ws: WebSocket, playerId: string, frame: EnterFrame): Promise<Reply> {
+  private async enterRoom(
+    playerId: string,
+    frame: EnterFrame,
+    isStillWanted: () => boolean
+  ): Promise<VisitChange> {
     const previous = this.store.findMembership(playerId)
     if (previous?.state === 'releasing') {
       await this.release(previous)
       // Another tab may have taken over, and the player may have signed out. The reply goes nowhere.
-      if (!this.isEstablished(ws)) return refuse('INVALID_SESSION', 'The connection has ended')
+      if (!isStillWanted()) return refuse('INVALID_SESSION', 'The connection has ended')
     }
     const now = Date.now()
     // Anything may have happened in the meantime, so everything is checked here.
-    const reply = this.store.transaction(() => this.reserve(playerId, frame, now))
-    if (reply.ok) this.clock.schedule(now + RESERVATION_TTL_MS)
-    return reply
+    const change = this.store.transaction(() => this.reserve(playerId, frame, now))
+    if (change.ok) this.clock.schedule(now + RESERVATION_TTL_MS)
+    return change
   }
 
   /** Reserves a place for the player, which their arrival in the room will confirm. */
-  private reserve(playerId: string, frame: EnterFrame, now: number): Reply {
+  private reserve(playerId: string, frame: EnterFrame, now: number): VisitChange {
     const completed = this.store.findCompleted(playerId, frame)
     if (completed) return { ok: true, roomId: completed.roomId ?? undefined }
     const player = this.store.usePlayer(playerId, now)
@@ -338,8 +423,7 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
     return { ok: true, roomId }
   }
 
-  /** The way out for a player whose way into the room failed. Usually the room itself is asked. */
-  private async leaveRoom(playerId: string, frame: LeaveFrame, now: number): Promise<Reply> {
+  private async leaveRoom(playerId: string, frame: LeaveFrame, now: number): Promise<VisitChange> {
     const membership = this.store.transaction(() => {
       const membership = this.store.startRelease(playerId, now)
       // For the lobby the visit is over from here on. If the request comes again, the player may
@@ -360,16 +444,15 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
     }
   }
 
-  private renderRoomList(): string {
-    const rooms = this.store.listRooms()
-    return JSON.stringify({ type: 'room_list', data: rooms } satisfies ServerFrame)
+  private get roomListFrame(): ServerFrame {
+    return { type: 'room_list', data: this.rooms }
   }
 
   private publishRoomList(): void {
-    const roomList = this.renderRoomList()
-    if (roomList === this.roomList) return
-    this.roomList = roomList
-    for (const { ws } of this.openSockets()) send(ws, roomList)
+    const rooms = this.store.listRooms()
+    if (JSON.stringify(rooms) === JSON.stringify(this.rooms)) return
+    this.rooms = rooms
+    for (const { ws } of this.openSockets()) send(ws, this.roomListFrame)
   }
 
   // Memberships that wait for an answer from their room

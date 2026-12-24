@@ -10,7 +10,7 @@ import {
   ROOM_IDLE_LIMIT_MS,
   WAITING_AUDIT_INTERVAL_MS
 } from '@shared/gomoku/limits'
-import { CLOSE, DEFAULT_ROOM_CONFIG, type RequestAction } from '@shared/gomoku/protocol'
+import { CLOSE, DEFAULT_ROOM_CONFIG, type RoomAction } from '@shared/gomoku/protocol'
 import {
   evictDurableObject,
   reset,
@@ -93,8 +93,9 @@ async function insist<T>(attempt: () => Promise<T>): Promise<T> {
 
 /** A browser that does not give up: it reconnects, and repeats a request until it succeeds. */
 class Client {
-  lobby: TestSocket | null = null
   room: TestSocket | null = null
+  /** From the lobby, for the way into the room */
+  private ticket: string | undefined
 
   private constructor(readonly player: Player) {}
 
@@ -102,25 +103,23 @@ class Client {
     return new Client(await insist(() => Player.register(nickname)))
   }
 
-  private async connect(target: 'lobby' | 'room'): Promise<TestSocket> {
-    const present = this[target]
-    if (present && !present.closed) return present
-    const socket = await this.player.connect(target === 'room' ? ROOM : undefined)
-    await socket.until('the state or a refusal', () => {
-      return socket.closed ?? (socket.roomLists.length > 0 || socket.snapshots.length > 0)
-    })
+  private async connect(): Promise<TestSocket> {
+    if (this.room && !this.room.closed) return this.room
+    const { ticket } = this
+    this.ticket = undefined
+    const socket = await this.player.connect(ROOM, ticket)
+    await socket.until('the state or a refusal', () => socket.closed ?? socket.snapshots[0])
     if (socket.closed) throw new Error(`Refused with ${socket.closed.code}`)
-    this[target] = socket
+    this.room = socket
     return socket
   }
 
   private async attempt(
-    target: 'lobby' | 'room',
-    action: RequestAction,
+    action: RoomAction,
     data: object | ((socket: TestSocket) => object) | undefined,
     requestId: string
   ): Promise<void> {
-    const socket = await this.connect(target)
+    const socket = await this.connect()
     const seen = socket.outcomes(requestId).length
     socket.post(action, typeof data === 'function' ? data(socket) : data, requestId)
     await socket.until(`a reply to ${action}`, () => {
@@ -136,27 +135,38 @@ class Client {
     return insist(() => this.attempt(...args, requestId))
   }
 
-  async create(): Promise<void> {
+  private async askForPlace(data: Parameters<Player['enter']>[0]): Promise<void> {
     await passTime(ROOM_ACTION_INTERVAL_MS)
-    await this.request('lobby', 'create_room', { name: '房间', config: DEFAULT_ROOM_CONFIG })
+    const requestId = newRequestId()
+    await insist(async () => {
+      const answer = await this.player.enter(data, requestId)
+      if (typeof answer === 'string') throw new Error(`Refused with ${answer}`)
+      this.ticket = answer.ticket
+    })
   }
 
-  async reserve(): Promise<void> {
-    await passTime(ROOM_ACTION_INTERVAL_MS)
-    await this.request('lobby', 'join_room', { roomId: ROOM })
+  create(): Promise<void> {
+    return this.askForPlace({ name: '房间', config: DEFAULT_ROOM_CONFIG })
+  }
+
+  reserve(): Promise<void> {
+    return this.askForPlace({ roomId: ROOM })
   }
 
   enter(): Promise<TestSocket> {
-    return insist(() => this.connect('room'))
+    return insist(() => this.connect())
   }
 
   /** Leaves through the room or the lobby. A lost connection can mean that it has worked. */
   async leave(target: 'lobby' | 'room'): Promise<void> {
     await passTime(ROOM_ACTION_INTERVAL_MS)
     const requestId = newRequestId()
+    this.ticket = undefined
     await insist(async () => {
       if ((await this.player.roomId()) === null) return
-      await this.attempt(target, 'leave_room', undefined, requestId)
+      if (target === 'room') return this.attempt('leave_room', undefined, requestId)
+      const answer = await this.player.leave(requestId)
+      if (answer !== 'ok') throw new Error(`Refused with ${answer}`)
     })
     if (target === 'room') await this.loseRoom()
   }
@@ -177,7 +187,7 @@ class Client {
   }
 
   place(row: number, col: number): Promise<void> {
-    return this.request('room', 'place_stone', ({ state }) => {
+    return this.request('place_stone', ({ state }) => {
       return { matchId: state.matchId, expectedRevision: state.revision, row, col }
     })
   }
@@ -186,8 +196,8 @@ class Client {
     await insist(async () => expect((await this.player.logout()).status).toBe(204))
     // A room that could not be told at once is told again.
     await passTime(PEER_RETRY_DELAY_MS)
-    for (const socket of [this.lobby, this.room]) await socket?.untilClosed()
-    this.lobby = this.room = null
+    await this.room?.untilClosed()
+    this.room = null
   }
 }
 
@@ -220,7 +230,7 @@ async function checkPresence(clients: Client[]): Promise<void> {
   if (present.length === 0) return
   // Not a valid frame, but an event.
   present[0]!.room!.sendRaw('{}')
-  await present[0]!.request('room', 'send_chat', { text: '有人吗' })
+  await present[0]!.request('send_chat', { text: '有人吗' })
   const room = (await readRoom())!
   const online = membersOf(room.game).filter(member => member.offlineUntil === null)
   expect(online.map(member => member.playerId).sort()).toEqual(
@@ -284,13 +294,13 @@ async function playWithFailure(failing: number, isForgotten: boolean): Promise<s
     () => a().enter(),
     () => b().reserve(),
     () => b().enter(),
-    () => a().request('room', 'toggle_ready', { ready: true }),
+    () => a().request('toggle_ready', { ready: true }),
     // Ready, but gone
     () => a().loseRoom(),
     () => checkPresence(clients),
     () => a().enter(),
-    () => a().request('room', 'toggle_ready', { ready: true }),
-    () => b().request('room', 'toggle_ready', { ready: true }),
+    () => a().request('toggle_ready', { ready: true }),
+    () => b().request('toggle_ready', { ready: true }),
     async () => {
       const { hostColor } = (await a().enter()).state
       const [black, white] = hostColor === 'black' ? [a(), b()] : [b(), a()]
@@ -317,8 +327,8 @@ async function playWithFailure(failing: number, isForgotten: boolean): Promise<s
     () => b().reserve(),
     () => b().enter(),
     // Both are there and begin a match, but nobody moves.
-    () => a().request('room', 'toggle_ready', { ready: true }),
-    () => b().request('room', 'toggle_ready', { ready: true }),
+    () => a().request('toggle_ready', { ready: true }),
+    () => b().request('toggle_ready', { ready: true }),
     async () => {
       await passTime(ROOM_IDLE_LIMIT_MS + PEER_RETRY_DELAY_MS)
       for (const client of clients) await client.beSentAway()
@@ -354,7 +364,6 @@ async function playWithFailure(failing: number, isForgotten: boolean): Promise<s
 
   for (const client of clients) {
     await client.loseRoom()
-    client.lobby?.close()
   }
   await stranger.verify()
   await passTime(ROOM_CHECK_IN_INTERVAL_MS + WAITING_AUDIT_INTERVAL_MS)

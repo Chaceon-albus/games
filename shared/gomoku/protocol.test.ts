@@ -3,12 +3,16 @@ import { clientFrames, roomState, serverFrames } from './fixtures'
 import {
   authenticateFrameSchema,
   DEFAULT_ROOM_CONFIG,
+  enterRequestSchema,
+  enterResponseSchema,
+  leaveRequestSchema,
   lobbyClientFrameSchema,
   PROTOCOL_VERSION,
   registerRequestSchema,
   requestEnvelopeSchema,
   roomClientFrameSchema,
   roomConfigSchema,
+  roomsResponseSchema,
   roomStateViewSchema,
   serverFrameSchema,
   ticketRequestSchema,
@@ -192,6 +196,30 @@ describe('HTTP bodies', () => {
     expect(ticketRequestSchema.safeParse({ target: 'lobby' }).success).toBe(true)
     expect(ticketRequestSchema.safeParse({ target: 'room', roomId: '012345' }).success).toBe(true)
     expect(ticketRequestSchema.safeParse({ target: 'room' }).success).toBe(false)
+  })
+
+  it('for entering and leaving a room are the frames of the lobby, and name the player', () => {
+    const { playerId } = roomState.self
+    for (const frame of [create_room, join_room]) {
+      expect(enterRequestSchema.parse({ ...frame, playerId })).toEqual({ ...frame, playerId })
+      expect(enterRequestSchema.safeParse(frame).success).toBe(false)
+    }
+    expect(leaveRequestSchema.parse({ ...leave_room, playerId })).toEqual({
+      ...leave_room,
+      playerId
+    })
+    expect(leaveRequestSchema.safeParse(leave_room).success).toBe(false)
+    expect(enterRequestSchema.safeParse({ ...leave_room, playerId }).success).toBe(false)
+  })
+
+  it('from the lobby say whose list it is, and where a ticket leads', () => {
+    const { playerId } = roomState.self
+    const rooms = serverFrames.room_list.data
+    expect(roomsResponseSchema.parse({ playerId, rooms })).toEqual({ playerId, rooms })
+    expect(roomsResponseSchema.safeParse({ rooms }).success).toBe(false)
+    const entry = { ticket: authenticate.data.ticket, expiresInMs: 30_000 }
+    expect(enterResponseSchema.safeParse({ ...entry, roomId: '012345' }).success).toBe(true)
+    expect(enterResponseSchema.safeParse(entry).success).toBe(false)
   })
 
   it('tells a live session from a dead one', () => {

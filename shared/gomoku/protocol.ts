@@ -201,7 +201,10 @@ const sendChatFrameSchema = z.object({
   })
 })
 
-/** Everything an authenticated lobby socket may send. */
+/**
+ * Everything an authenticated lobby socket may send. Only pages of earlier releases open one. The
+ * others look at the list of rooms now and then, see the HTTP bodies below.
+ */
 export const lobbyClientFrameSchema = z.discriminatedUnion('action', [
   createRoomFrameSchema,
   joinRoomFrameSchema,
@@ -428,3 +431,24 @@ export type TicketRequest = z.infer<typeof ticketRequestSchema>
 
 export const ticketResponseSchema = z.object({ ticket: ticketSchema, expiresInMs: countSchema })
 export type TicketResponse = z.infer<typeof ticketResponseSchema>
+
+// The tabs of a browser share one session, and another tab can have replaced it. So the list says whom
+// it is for, and a request says who makes it. In the name of anybody else it has no effect.
+export const roomsResponseSchema = z.object({
+  playerId: playerIdSchema,
+  rooms: z.array(lobbyRoomSchema)
+})
+export type RoomsResponse = z.infer<typeof roomsResponseSchema>
+
+export const enterRequestSchema = z.discriminatedUnion('action', [
+  z.extend(createRoomFrameSchema, { playerId: playerIdSchema }),
+  z.extend(joinRoomFrameSchema, { playerId: playerIdSchema })
+])
+export type EnterRequest = z.infer<typeof enterRequestSchema>
+
+/** The ticket leads into the room, so nobody has to ask for one first. */
+export const enterResponseSchema = z.extend(ticketResponseSchema, { roomId: roomIdSchema })
+export type EnterResponse = z.infer<typeof enterResponseSchema>
+
+export const leaveRequestSchema = z.extend(leaveRoomFrameSchema, { playerId: playerIdSchema })
+export type LeaveRequest = z.infer<typeof leaveRequestSchema>

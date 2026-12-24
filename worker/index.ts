@@ -4,14 +4,18 @@ import {
   TICKET_TTL_MS
 } from '@shared/gomoku/limits'
 import {
+  enterRequestSchema,
+  leaveRequestSchema,
   PROTOCOL_VERSION,
   registerRequestSchema,
   roomIdSchema,
   ticketRequestSchema,
+  type EnterResponse,
   type ErrorCode,
   type ErrorResponse,
   type PingResponse,
   type RegisterResponse,
+  type RoomsResponse,
   type TicketResponse,
   type VerifyResponse
 } from '@shared/gomoku/protocol'
@@ -24,15 +28,20 @@ import { timingSafeEqual } from 'hono/utils/buffer'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { getLobby, getRoom } from './contract'
 import { isCredential } from './credentials'
+import type { Refusal } from './refusal'
 
 export { GomokuRoom } from './games/gomoku/room'
 export { GomokuLobby } from './lobby/lobby'
 
 // `cloudflare.config.ts` can only declare secrets that have to be there, and this one is optional.
-type AppEnv = { Bindings: Env & { ORIGIN_SECRET?: string } }
+type AppEnv = {
+  Bindings: Env & { ORIGIN_SECRET?: string }
+  Variables: { sessionToken: string }
+}
 
 const SESSION_COOKIE = 'gomoku_session'
 const SESSION_COOKIE_PATH = '/api/v1/gomoku'
+const ROOMS_PATH = '/api/v1/gomoku/rooms'
 
 const app = new Hono<AppEnv>()
 
@@ -46,10 +55,28 @@ function errorResponse(
   return c.json<ErrorResponse>({ error: { code, message } }, status)
 }
 
+const STATUS_OF_REFUSAL: Partial<Record<ErrorCode, ContentfulStatusCode>> = {
+  INVALID_SESSION: 401,
+  RATE_LIMITED: 429,
+  ROOM_UNAVAILABLE: 503
+}
+
+/** Passes on what the lobby has turned down. */
+function refusalResponse(c: Context<AppEnv>, { code, message }: Refusal): Response {
+  return errorResponse(c, STATUS_OF_REFUSAL[code] ?? 409, code, message)
+}
+
+function mismatchResponse(c: Context<AppEnv>): Response {
+  const message = `This server speaks protocol version ${PROTOCOL_VERSION}`
+  return errorResponse(c, 400, 'PROTOCOL_MISMATCH', message)
+}
+
 // Middleware
 
 app.use('/api/*', async (c, next) => {
-  if (await isRateLimited(c, c.env.API_LIMITER)) {
+  // Everybody in the lobby asks for the list all the time. Nobody may be kept from playing by that.
+  const limiter = c.req.path === ROOMS_PATH ? c.env.ROOMS_LIMITER : c.env.API_LIMITER
+  if (await isRateLimited(c, limiter)) {
     return errorResponse(c, 429, 'RATE_LIMITED', 'Too many requests')
   }
   await next()
@@ -76,6 +103,13 @@ const limitBody = bodyLimit({
   onError: c => errorResponse(c, 413, 'INVALID_PAYLOAD', 'The body is too large')
 })
 
+const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const token = readSession(c)
+  if (!token) return errorResponse(c, 401, 'INVALID_SESSION', 'No valid session')
+  c.set('sessionToken', token)
+  await next()
+}
+
 // API
 //
 // Tabs share the session cookie, so only the two routes that a player calls on purpose change it. A
@@ -88,10 +122,7 @@ app.post('/api/v1/gomoku/register', requireSameOrigin, limitBody, async c => {
   if (!body.success) return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid body')
   // Pages of the previous application and of older releases share this URL and the cookie. Without
   // this check, one that is still open would end the session of a new tab, and void its match.
-  if (body.data.protocolVersion !== PROTOCOL_VERSION) {
-    const message = `This server speaks protocol version ${PROTOCOL_VERSION}`
-    return errorResponse(c, 400, 'PROTOCOL_MISMATCH', message)
-  }
+  if (body.data.protocolVersion !== PROTOCOL_VERSION) return mismatchResponse(c)
   const nickname = normalizeNickname(body.data.nickname)
   if (!nickname) return errorResponse(c, 400, 'INVALID_NICKNAME', 'The nickname is empty')
   const session = await askLobby(async lobby => lobby.register(nickname, readSession(c)))
@@ -108,17 +139,41 @@ app.post('/api/v1/gomoku/verify', requireSameOrigin, limitBody, async c => {
   return c.json<VerifyResponse>(await askLobby(async lobby => lobby.verify(token)))
 })
 
-app.post('/api/v1/gomoku/ticket', requireSameOrigin, limitBody, async c => {
+app.post('/api/v1/gomoku/ticket', requireSameOrigin, limitBody, requireSession, async c => {
   const body = ticketRequestSchema.safeParse(await readJson(c))
   if (!body.success) return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid body')
-  const token = readSession(c)
-  if (!token) return errorResponse(c, 401, 'INVALID_SESSION', 'No valid session')
+  const token = c.get('sessionToken')
   const result = await askLobby(async lobby => lobby.issueTicket(token, body.data))
-  if (!result.ok) {
-    const status = result.code === 'INVALID_SESSION' ? 401 : 409
-    return errorResponse(c, status, result.code, result.message)
-  }
+  if (!result.ok) return refusalResponse(c, result)
   return c.json<TicketResponse>({ ticket: result.ticket, expiresInMs: TICKET_TTL_MS })
+})
+
+// Browsers name no origin when a page asks its own host. This reads only, and no other site gets to see
+// the answer.
+app.get(ROOMS_PATH, requireSession, async c => {
+  // Where a page has no socket, it finds out here that it is outdated.
+  if (Number(c.req.query('protocolVersion')) !== PROTOCOL_VERSION) return mismatchResponse(c)
+  const result = await askLobby(async lobby => lobby.listRooms(c.get('sessionToken')))
+  if (!result.ok) return refusalResponse(c, result)
+  return c.json<RoomsResponse>({ playerId: result.playerId, rooms: result.rooms })
+})
+
+app.post('/api/v1/gomoku/enter', requireSameOrigin, limitBody, requireSession, async c => {
+  const body = enterRequestSchema.safeParse(await readJson(c))
+  if (!body.success) return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid body')
+  const { playerId, ...frame } = body.data
+  const result = await askLobby(async lobby => lobby.enter(c.get('sessionToken'), playerId, frame))
+  if (!result.ok) return refusalResponse(c, result)
+  const { roomId, ticket } = result
+  return c.json<EnterResponse>({ roomId, ticket, expiresInMs: TICKET_TTL_MS })
+})
+
+app.post('/api/v1/gomoku/leave', requireSameOrigin, limitBody, requireSession, async c => {
+  const body = leaveRequestSchema.safeParse(await readJson(c))
+  if (!body.success) return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid body')
+  const { playerId, ...frame } = body.data
+  const result = await askLobby(async lobby => lobby.leave(c.get('sessionToken'), playerId, frame))
+  return result.ok ? c.body(null, 204) : refusalResponse(c, result)
 })
 
 app.post('/api/v1/gomoku/logout', requireSameOrigin, limitBody, async c => {
