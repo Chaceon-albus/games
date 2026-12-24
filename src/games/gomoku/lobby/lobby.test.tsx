@@ -1,5 +1,5 @@
-import { screen, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ME, SYNCED } from '@/test/fake-gomoku-client'
 import { renderGomoku } from '@/test/render-gomoku'
 import type { LobbyRoom } from '@shared/gomoku/protocol'
@@ -103,11 +103,53 @@ describe('Lobby', () => {
     expect(screen.getByText(/^大厅里还没有房间/)).toBeInTheDocument()
   })
 
-  it('confirms a refresh', async () => {
-    const { client, user } = renderLobby([room('100001')])
-    await user.click(button('刷新列表'))
-    expect(client.calls).toEqual([['refreshRooms']])
-    expect(await screen.findByText('已刷新，共 1 个房间')).toBeInTheDocument()
+  describe('refreshing the list', () => {
+    beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }))
+    afterEach(() => void vi.useRealTimers())
+
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const refreshButton = () => button('刷新列表')
+
+    it('shows every time that the click has worked, however fast the answer is', async () => {
+      const { client, user } = renderLobby([room('100001')])
+      await user.click(refreshButton())
+      await user.click(button('正在刷新'))
+      expect(client.calls).toEqual([['refreshRooms']])
+      await pass(700)
+      expect(screen.getByText('房间列表已刷新，共 1 个房间')).toBeInTheDocument()
+
+      await user.click(button('已是最新'))
+      expect(button('正在刷新')).toHaveAttribute('aria-disabled', 'true')
+      expect(client.calls).toEqual([['refreshRooms'], ['refreshRooms']])
+      await pass(700)
+      expect(button('已是最新')).not.toHaveAttribute('aria-disabled')
+      await pass(2_000)
+      expect(refreshButton()).not.toHaveAttribute('aria-disabled')
+      expect(screen.queryByText(/^房间列表已刷新/)).not.toBeInTheDocument()
+    })
+
+    it('waits for a slow answer and does not take a failure for success', async () => {
+      const { client, user } = renderLobby([room('100001')])
+      const answer = Promise.withResolvers<ActionResult>()
+      vi.spyOn(client, 'refreshRooms').mockReturnValue(answer.promise)
+      await user.click(refreshButton())
+      await pass(10_000)
+      expect(button('正在刷新')).toBeInTheDocument()
+
+      answer.resolve({ ok: false, code: 'TIMEOUT' })
+      await pass(100)
+      expect(refreshButton()).not.toHaveAttribute('aria-disabled')
+      expect(screen.getByText('服务器没有响应，请重试')).toBeInTheDocument()
+    })
+
+    it('does not call the list up to date once the connection is down', async () => {
+      const { user, update } = renderLobby([room('100001')])
+      await user.click(refreshButton())
+      await pass(700)
+      update({ connection: WAITING })
+      expect(refreshButton()).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.queryByText(/^房间列表已刷新/)).not.toBeInTheDocument()
+    })
   })
 
   it('waits while a room is being entered, which can be cancelled', async () => {
@@ -145,8 +187,9 @@ describe('Lobby', () => {
     expect(screen.queryByText('正在进入房间…')).not.toBeInTheDocument()
 
     // Toasts appear with a delay. Once a later one is there, an earlier one would be too.
+    client.results.refreshRooms = { ok: false, code: 'TIMEOUT' }
     await user.click(button('刷新列表'))
-    await screen.findByText('已刷新，共 1 个房间')
+    await screen.findByText('服务器没有响应，请重试')
     const notices = screen.getByRole('region', { name: /^通知/ })
     expect(within(notices).getAllByRole('listitem')).toHaveLength(1)
   })

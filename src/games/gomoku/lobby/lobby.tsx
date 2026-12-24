@@ -1,13 +1,12 @@
-import { LogOut, RefreshCw } from 'lucide-react'
-import { toast } from 'sonner'
+import { LogOut } from 'lucide-react'
 import { AppHeader } from '@/components/app-header'
-import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/ui/icon-button'
 import { useGomokuClient, useGomokuState } from '../client/react'
 import { ConnectionNotice } from '../connection-notice'
 import { reportFailure } from '../errors'
 import { CreateRoomForm } from './create-room-form'
 import { JoiningNotice, ReturningNotice } from './entry-notice'
+import { RefreshButton } from './refresh-button'
 import { RoomList } from './room-list'
 
 export function Lobby() {
@@ -58,18 +57,7 @@ export function Lobby() {
 }
 
 function Rooms({ isBlocked }: { isBlocked: boolean }) {
-  const client = useGomokuClient()
   const rooms = useGomokuState(state => state.rooms)
-  const isRefreshBlocked = useGomokuState(
-    state => state.connection.status !== 'synced' || state.pendingActions.has('list_rooms')
-  )
-
-  const refresh = async () => {
-    // The list is live, so a refresh rarely changes anything. Say that it worked.
-    if (await reportFailure(client.refreshRooms())) {
-      toast(`已刷新，共 ${client.getState().rooms?.length ?? 0} 个房间`, { id: 'refresh' })
-    }
-  }
 
   return (
     <section aria-labelledby="rooms-title" className="mt-8">
@@ -77,14 +65,7 @@ function Rooms({ isBlocked }: { isBlocked: boolean }) {
         <h2 id="rooms-title" className="text-lg font-semibold">
           游戏大厅
         </h2>
-        <Button
-          variant="ghost"
-          className="-mr-3 px-3 text-muted-foreground"
-          blocked={isRefreshBlocked}
-          onClick={() => void refresh()}
-        >
-          <RefreshCw /> 刷新列表
-        </Button>
+        <RefreshButton />
       </div>
       {rooms && rooms.length > 0 ? (
         <RoomList rooms={rooms} isBlocked={isBlocked} />
