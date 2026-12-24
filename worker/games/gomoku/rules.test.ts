@@ -508,6 +508,17 @@ describe('going offline', () => {
     expect(connect(room, player, 9)).toMatchObject({ events: [] })
   })
 
+  it('is no news when it happens to a spectator', () => {
+    const room = roomOf(['host', 'opponent', 'a'])
+    const away = disconnectMembers(room, ['opponent', 'a'], LATER)
+    expect(away.state.spectators).toMatchObject([{ playerId: 'a', offlineUntil: LATER }])
+    expect(away.events).toEqual([{ type: 'member_disconnected', name: 'opponent' }])
+
+    const back = connect(away.state, { playerId: 'a', name: 'a', membershipId: 'visit-a' }, 9)
+    expect(back).toMatchObject({ events: [] })
+    expect(apply(back).spectators).toMatchObject([{ playerId: 'a', offlineUntil: null }])
+  })
+
   it('passes a spectator over when a seat opens, unless nobody else is left to be host', () => {
     const room = offline(roomOf(['host', 'opponent', 'a', 'b'], { autoJoinSpectator: true }), 'a')
     const { state } = removeMembers(room, ['host', 'opponent'], 'left')

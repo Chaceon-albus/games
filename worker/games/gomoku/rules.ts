@@ -132,6 +132,10 @@ export function colorOf(state: GameState, role: SeatRole): StoneColor {
   return role === 'host' ? state.hostColor : opposite(state.hostColor)
 }
 
+function isSeated({ host, opponent }: GameState, member: Member): boolean {
+  return member === host || member === opponent
+}
+
 /** The seat of a player who may act on the game, which takes being connected. */
 function findSeat(state: GameState, playerId: string): { member: Member; role: SeatRole } | null {
   const found = findMember(state, playerId)
@@ -200,30 +204,38 @@ function resume(state: GameState, member: Member, generation: number): Change {
     candidate === member ? { ...member, generation, offlineUntil: null } : candidate
   )
   if (member.offlineUntil === null) return change(next, [])
-  const isPlayer = member === state.host || member === state.opponent
+  const events: GameEvent[] = isSeated(state, member)
+    ? [{ type: 'member_reconnected', name: member.name, isPlaying: isPlaying(state) }]
+    : []
   // Someone who can be promoted again may be what an open seat was waiting for.
   const filled = fillSeats(next)
-  return change(filled.state, [
-    { type: 'member_reconnected', name: member.name, isPlaying: isPlayer && isPlaying(state) },
-    ...filled.events
-  ])
+  return change(filled.state, [...events, ...filled.events])
 }
 
-/** Starts the grace period of members whose connection is gone. Their places stay theirs. */
+/**
+ * Starts the grace period of members whose connection is gone. Their places stay theirs. Only the
+ * players are announced: for a spectator, the snapshot is enough.
+ */
 export function disconnectMembers(
   state: GameState,
   playerIds: readonly string[],
   offlineUntil: number
 ): Change {
-  const events: GameEvent[] = []
+  const lost = membersOf(state).filter(
+    member => playerIds.includes(member.playerId) && member.offlineUntil === null
+  )
+  if (lost.length === 0) return change(state, [])
   const keepsReadiness = isPlaying(state)
   const next = mapMembers(state, member => {
-    if (!playerIds.includes(member.playerId) || member.offlineUntil !== null) return member
-    events.push({ type: 'member_disconnected', name: member.name })
+    if (!lost.includes(member)) return member
     // A match must not start against someone who is not there.
     return { ...member, offlineUntil, isReady: member.isReady && keepsReadiness }
   })
-  return change(events.length > 0 ? next : state, events)
+  const players = lost.filter(member => isSeated(state, member))
+  return change(
+    next,
+    players.map(({ name }) => ({ type: 'member_disconnected', name }))
+  )
 }
 
 /** Takes members out of the room for good. A match that loses one of its players is void. */
