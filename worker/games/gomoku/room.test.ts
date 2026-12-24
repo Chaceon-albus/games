@@ -7,7 +7,7 @@ import {
   RESERVATION_TTL_MS,
   RETRACT_COOLDOWN_MS,
   ROOM_ACTION_INTERVAL_MS,
-  ROOM_WAITING_LIMIT_MS,
+  ROOM_IDLE_LIMIT_MS,
   SLOW_CHAT_PACE,
   SOCKET_SILENCE_TIMEOUT_MS,
   WAITING_AUDIT_INTERVAL_MS
@@ -565,7 +565,7 @@ describe('leaving', () => {
   })
 })
 
-describe('a room in which no match begins', () => {
+describe('a room in which nobody plays', () => {
   /** Lets time pass, with heartbeats from every page, and with every alarm of the room when it is due. */
   async function wait(roomId: string, ms: number): Promise<void> {
     await runInDurableObject(roomStub(roomId), (_, ctx) => keepHeartbeats(ctx))
@@ -581,7 +581,7 @@ describe('a room in which no match begins', () => {
   it('closes after half an hour, although a player is ready', async () => {
     const { roomId, players, sockets } = await openRoom(['甲', '乙', '丙'])
     expect(await sockets[1]!.request('toggle_ready', { ready: true })).toBe('ok')
-    await wait(roomId, ROOM_WAITING_LIMIT_MS - 1)
+    await wait(roomId, ROOM_IDLE_LIMIT_MS - 1)
     expect(sockets.map(socket => socket.closed)).toEqual([null, null, null])
     // Nobody has to be awake for it.
     await evictDurableObject(roomStub(roomId))
@@ -595,9 +595,9 @@ describe('a room in which no match begins', () => {
 
   it('starts anew when somebody comes to the table, but not with anything else', async () => {
     const { roomId, players, sockets } = await openRoom(['甲'])
-    await wait(roomId, ROOM_WAITING_LIMIT_MS - 1)
+    await wait(roomId, ROOM_IDLE_LIMIT_MS - 1)
     const opponent = await (await Player.register('乙')).join(roomId)
-    await wait(roomId, ROOM_WAITING_LIMIT_MS - 1)
+    await wait(roomId, ROOM_IDLE_LIMIT_MS - 1)
     expect(opponent.closed).toBeNull()
 
     expect(await opponent.request('toggle_ready', { ready: true })).toBe('ok')
@@ -613,24 +613,74 @@ describe('a room in which no match begins', () => {
     }
   })
 
-  it('starts anew after a match, and never closes during one', async () => {
+  it('starts anew with a match, with everything that happens in it, and after it', async () => {
     const table = await openRoom(['甲', '乙'])
     const [host, opponent] = table.sockets
-    await wait(table.roomId, ROOM_WAITING_LIMIT_MS - 1)
-    await startMatch(table)
-    await wait(table.roomId, 2 * ROOM_WAITING_LIMIT_MS)
-    expect(await opponent!.act('resign')).toBe('ok')
-    await wait(table.roomId, ROOM_WAITING_LIMIT_MS - 1)
+    const steps = [
+      () => startMatch(table),
+      () => playMoves(table, [[7, 7]]),
+      () => playMoves(table, [[8, 8]]),
+      async () => expect(await host!.act('request_retract')).toBe('ok'),
+      async () => {
+        await opponent!.untilState('the request', state => state.retractPending)
+        expect(await opponent!.act('retract_respond', { agree: true })).toBe('ok')
+      },
+      async () => expect(await opponent!.act('resign')).toBe('ok')
+    ]
+    for (const step of steps) {
+      await wait(table.roomId, ROOM_IDLE_LIMIT_MS - 1)
+      await step()
+      await settle(table.sockets)
+    }
+    await wait(table.roomId, ROOM_IDLE_LIMIT_MS - 1)
     expect(host!.closed).toBeNull()
     await wait(table.roomId, 1)
     expect(await host!.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+  })
+
+  it('closes during a match as well, whatever else goes on there', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const { roomId, players, sockets } = table
+    const [host, opponent] = sockets
+    await startMatch(table)
+    await playMoves(table, [[7, 7]])
+    await wait(roomId, ROOM_IDLE_LIMIT_MS - DISCONNECT_GRACE_MS)
+    expect(await host!.request('send_chat', { text: '还在吗' })).toBe('ok')
+    expect(await host!.request('configure_room', { config: { slowChat: true } })).toBe('ok')
+    opponent!.close()
+    await untilOffline(host!, 'opponent')
+    const renewed = await players[1]!.enterRoom(roomId)
+    const spectator = await (await Player.register('丙')).join(roomId)
+    expect(spectator.state).toMatchObject({ status: 'playing', opponent: { isOffline: false } })
+    await wait(roomId, DISCONNECT_GRACE_MS - 1)
+    expect([host, renewed, spectator].map(socket => socket!.closed)).toEqual([null, null, null])
+    await wait(roomId, 1)
+    for (const socket of [host!, renewed, spectator]) {
+      expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+    }
+    for (const player of players) expect(await player.roomId()).toBeNull()
+    expect(await hasStorage(roomId)).toBe(false)
+  })
+
+  it('takes no move after its time', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host] = table.sockets
+    await startMatch(table)
+    advance(ROOM_IDLE_LIMIT_MS)
+    const { matchId, revision: expectedRevision } = host!.state
+    const tooLate = host!.post('place_stone', { matchId, expectedRevision, row: 7, col: 7 })
+    for (const socket of table.sockets) {
+      expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+      expect(socket.state.history).toEqual([])
+    }
+    expect(host!.outcomes(tooLate)).toEqual([])
   })
 
   it('does not begin one after its time either, however late the alarm is', async () => {
     const { players, sockets } = await openRoom(['甲', '乙'])
     const [host, opponent] = sockets
     expect(await host!.request('toggle_ready', { ready: true })).toBe('ok')
-    advance(ROOM_WAITING_LIMIT_MS)
+    advance(ROOM_IDLE_LIMIT_MS)
     const report = holdNextReport()
     const tooLate = opponent!.post('toggle_ready', { ready: true })
     await report.untilHeld()
@@ -648,7 +698,7 @@ describe('a room in which no match begins', () => {
   it('closes for silent pages as well, and before anybody else gets a seat', async () => {
     const { roomId, sockets } = await openRoom(['甲', '乙', '丙'], { autoJoinSpectator: true })
     const [host, opponent, spectator] = sockets
-    advance(ROOM_WAITING_LIMIT_MS - DISCONNECT_GRACE_MS / 2)
+    advance(ROOM_IDLE_LIMIT_MS - DISCONNECT_GRACE_MS / 2)
     opponent!.close()
     await untilOffline(host!, 'opponent')
     advance(DISCONNECT_GRACE_MS)
@@ -659,19 +709,25 @@ describe('a room in which no match begins', () => {
     expect(spectator!.state.self.role).toBe('spectator')
   })
 
-  it('closes after the full time if a release without this rule has opened it', async () => {
-    const { roomId, sockets } = await openRoom(['甲', '乙'])
+  it.each([
+    ['opened it', "json_remove(document, '$.idle')"],
+    ['played in it since', "json_set(document, '$.idle.since', 0, '$.idle.revision', 1)"]
+  ])('closes after the full time if a release without this rule has %s', async (_, document) => {
+    const table = await openRoom(['甲', '乙'])
+    const { roomId, sockets } = table
+    await startMatch(table)
     // The answer to a report is saved as well.
     await vi.waitFor(async () => {
       const { report } = JSON.parse(await storedDocument(roomId)) as RoomDocument
       expect(report.acknowledged).toBe(report.sequence)
     })
     await runInDurableObject(roomStub(roomId), (_, { storage }) => {
-      storage.sql.exec("UPDATE room SET document = json_remove(document, '$.waitingSince')")
+      storage.sql.exec(`UPDATE room SET document = ${document}`)
     })
     await evictDurableObject(roomStub(roomId))
     // The next audit is the first event for this release.
-    await wait(roomId, WAITING_AUDIT_INTERVAL_MS + ROOM_WAITING_LIMIT_MS - 1)
+    const openedAt = (await alarmTime(roomId))!
+    await wait(roomId, openedAt - Date.now() + ROOM_IDLE_LIMIT_MS - 1)
     expect(sockets.map(socket => socket.closed)).toEqual([null, null])
     await wait(roomId, 1)
     for (const socket of sockets) expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
@@ -681,7 +737,7 @@ describe('a room in which no match begins', () => {
     captureErrors()
     const { roomId, players, sockets } = await openRoom(['甲', '乙'])
     const unblock = blockReports()
-    await wait(roomId, ROOM_WAITING_LIMIT_MS)
+    await wait(roomId, ROOM_IDLE_LIMIT_MS)
     for (const socket of sockets) expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
     expect(await players[0]!.roomId()).toBe(roomId)
     unblock()

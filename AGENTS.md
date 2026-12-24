@@ -81,7 +81,7 @@ docs: add repository agent workflow
 - Keep in memory only what may get lost. Objects hibernate after a few idle seconds, and a deployment restarts those that are running. Everything else belongs in SQLite or in the socket attachment. Sockets of a hibernating object stay connected across a deployment, so new code can meet attachments that old code has written.
 - An object has a single alarm, and only `AlarmClock` sets it. Handle what is due, then let it schedule the next deadline. Never set an alarm within a transaction, because a rollback takes it along.
 - Reconnection keeps a place in a room for 60 seconds. Changes to disconnect handling must account for late close events, stale deadlines, and successful reconnects.
-- A room in which no match begins for 30 minutes closes and tells everybody why. The time starts again when a match ends or somebody comes to the table, and with nothing else: not when a player gets ready, writes or renews a connection.
+- A room in which nobody plays for 30 minutes closes and tells everybody why, and that voids a match which is running. The time starts again with every change of the match and when somebody comes to the table, and with nothing else: not when a player gets ready, writes or renews a connection.
 - Every written row, index entry and alarm counts against a daily quota on the free plan. `worker/budget.test.ts` states what the frequent actions cost.
 
 Stored data outlives a deployment:

@@ -57,8 +57,9 @@ or Firefox, or use a second browser profile.
    state again. A player who disappears keeps the seat for 60 seconds.
 6. Some proxies end every WebSocket after five minutes. So the client opens its next connection after
    two to three, and moves over once the server has accepted it. Neither player notices.
-7. A room in which no match begins for 30 minutes closes, even if somebody is ready. The time starts
-   again when a match ends or somebody takes a seat.
+7. A room in which nobody plays for 30 minutes closes, during a match as well as before one, even if
+   somebody is ready. The time starts again with every move, when a match ends and when somebody takes
+   a seat.
 8. A page that nobody can see gives its connection up, after 5 minutes in the lobby and after 15 in a
    room, and connects again when it is shown. Players stay connected while they are in a match or
    their opponent could begin one.
@@ -306,8 +307,8 @@ first, and from then on actions fail until 00:00 UTC.
   two in the lobby, so about 70 and 50 rows an hour.
 - An occupied room checks whether everybody is still there: every five minutes while it waits, and
   about every two minutes during a match. Each check costs one row and one request.
-- So a match that two players leave open all day uses about 4,100 rows, and 24 such matches the whole
-  free plan. A room without a match closes after 30 minutes.
+- So a match costs about 170 rows an hour on top of its moves. One that both players have forgotten
+  ends after 30 minutes, when the room closes.
 - A room is gone a minute after the last player has disappeared, and then costs nothing. Heartbeats
   do not wake a room and are not charged.
 

@@ -28,7 +28,7 @@ describe('useGameNotices', () => {
   it('tells players who have walked away why their room is gone once they are back', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
-    const notice = () => screen.queryByText('长时间没有开始对局，房间已关闭')
+    const notice = () => screen.queryByText('长时间没有人下棋，房间已关闭')
     const { emit, user } = renderGomoku(inRoom(waitingRoom()))
     emit({ type: 'room_lost', code: 'ROOM_IDLE' })
     await pass(3_600_000)

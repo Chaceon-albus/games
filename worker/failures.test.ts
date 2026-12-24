@@ -7,7 +7,7 @@ import {
   RESERVATION_TTL_MS,
   ROOM_ACTION_INTERVAL_MS,
   ROOM_CHECK_IN_INTERVAL_MS,
-  ROOM_WAITING_LIMIT_MS,
+  ROOM_IDLE_LIMIT_MS,
   WAITING_AUDIT_INTERVAL_MS
 } from '@shared/gomoku/limits'
 import { CLOSE, DEFAULT_ROOM_CONFIG, type RequestAction } from '@shared/gomoku/protocol'
@@ -316,9 +316,11 @@ async function playWithFailure(failing: number, isForgotten: boolean): Promise<s
     () => passTime(DISCONNECT_GRACE_MS + ROOM_ACTION_INTERVAL_MS),
     () => b().reserve(),
     () => b().enter(),
-    // Both are there, but no match begins.
+    // Both are there and begin a match, but nobody moves.
+    () => a().request('room', 'toggle_ready', { ready: true }),
+    () => b().request('room', 'toggle_ready', { ready: true }),
     async () => {
-      await passTime(ROOM_WAITING_LIMIT_MS + PEER_RETRY_DELAY_MS)
+      await passTime(ROOM_IDLE_LIMIT_MS + PEER_RETRY_DELAY_MS)
       for (const client of clients) await client.beSentAway()
     },
     () => a().create(),

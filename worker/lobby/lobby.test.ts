@@ -1,4 +1,5 @@
 import {
+  BOARD_SIZE,
   DISCONNECT_GRACE_MS,
   MAX_PLAYERS_PER_ROOM,
   MAX_ROOMS,
@@ -7,6 +8,7 @@ import {
   RESERVATION_TTL_MS,
   ROOM_ACTION_INTERVAL_MS,
   ROOM_CHECK_IN_INTERVAL_MS,
+  ROOM_IDLE_LIMIT_MS,
   SESSION_TTL_MS,
   TICKET_TTL_MS
 } from '@shared/gomoku/limits'
@@ -42,7 +44,8 @@ import {
   roomStub,
   settle,
   startMatch,
-  TestSocket
+  TestSocket,
+  type Table
 } from '../test/players'
 
 beforeEach(async () => {
@@ -519,6 +522,10 @@ describe('signing out', () => {
 })
 
 describe('sessions', () => {
+  /** As if the last request to the lobby had been that much earlier. */
+  const age = ({ playerId }: Player, ms: number) =>
+    query('UPDATE sessions SET last_seen_at = last_seen_at - ? WHERE player_id = ?', ms, playerId)
+
   it('expire after a week without use', async () => {
     const player = await Player.register('甲')
     const lobby = await player.enterLobby()
@@ -537,11 +544,7 @@ describe('sessions', () => {
       const player = await Player.register('甲')
       const lobby = await player.enterLobby()
       const ticket = await player.ticket()
-      await query(
-        'UPDATE sessions SET last_seen_at = last_seen_at - ? WHERE player_id = ?',
-        SESSION_TTL_MS,
-        player.playerId
-      )
+      await age(player, SESSION_TTL_MS)
       return { player, lobby, ticket }
     }
 
@@ -583,15 +586,12 @@ describe('sessions', () => {
     expect(await player.verify()).toMatchObject({ valid: true })
   })
 
-  // Only a match keeps players in a room for that long.
   it('last as long as the player is in a room, and a week longer', async () => {
-    const table = await openRoom(['甲', '乙'])
-    const { players, sockets } = table
-    await startMatch(table)
+    const { players, sockets } = await openRoom(['甲', '乙'])
     await vi.waitFor(async () => {
       expect(await visitOf(players[0]!)).toMatchObject({ state: 'confirmed' })
     })
-    advance(2 * SESSION_TTL_MS)
+    await age(players[0]!, 2 * SESSION_TTL_MS)
     await runLobbyAlarm()
     expect(await sockets[0]!.request('leave_room')).toBe('ok')
     advance(SESSION_TTL_MS - 1)
@@ -599,10 +599,8 @@ describe('sessions', () => {
   })
 
   it('still grant everything to a player who has been in a room for weeks', async () => {
-    const table = await openRoom(['甲', '乙'])
-    const { roomId, players, sockets } = table
-    await startMatch(table)
-    advance(2 * SESSION_TTL_MS)
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    await age(players[0]!, 2 * SESSION_TTL_MS)
     const again = await players[0]!.enterRoom(roomId)
     expect(await sockets[0]!.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
     expect(again.authenticated).toMatchObject({ room: { role: 'host', resumed: true } })
@@ -847,6 +845,18 @@ describe('room reports', () => {
 })
 
 describe('a room that has gone silent', () => {
+  /** Lets time pass in a match. The lobby hears nothing of its moves. */
+  async function playFor(table: Table, ms: number): Promise<void> {
+    const pause = ROOM_IDLE_LIMIT_MS - 1
+    const count = Math.floor(ms / pause)
+    for (let index = 0; index < count; index++) {
+      advance(pause)
+      // Every other column, so that nobody gets five in a row.
+      await playMoves(table, [[index % BOARD_SIZE, (2 * index) % BOARD_SIZE]])
+    }
+    advance(ms - count * pause)
+  }
+
   it('looks after itself again once the lobby asks', async () => {
     const table = await openRoom(['甲', '乙'])
     const { roomId, players } = table
@@ -854,10 +864,10 @@ describe('a room that has gone silent', () => {
     await vi.waitFor(async () => {
       expect(await visitOf(players[1]!)).toMatchObject({ state: 'confirmed' })
     })
+    await playFor(table, ROOM_CHECK_IN_INTERVAL_MS)
     await runInDurableObject(roomStub(roomId), (_, { storage }) => storage.deleteAlarm())
     await evictDurableObject(roomStub(roomId), { webSockets: 'close' })
 
-    advance(ROOM_CHECK_IN_INTERVAL_MS)
     await runLobbyAlarm()
     expect(await players[0]!.roomId()).toBe(roomId)
     advance(DISCONNECT_GRACE_MS)
@@ -912,7 +922,7 @@ describe('a room that has gone silent', () => {
     const table = await openRoom(['甲', '乙'])
     await startMatch(table)
     await untilReported('playing')
-    advance(ROOM_CHECK_IN_INTERVAL_MS - 1)
+    await playFor(table, ROOM_CHECK_IN_INTERVAL_MS - 1)
     expect(await table.sockets[0]!.act('resign')).toBe('ok')
     await untilReported('waiting')
     advance(1)

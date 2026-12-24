@@ -31,11 +31,12 @@ import {
   createDocument,
   createReport,
   hasCompleted,
+  idlesUntil,
   isClosed,
+  isIdleTimeKnown,
   isReportPending,
   parseDocument,
   requestReport,
-  waitsUntil,
   type MemberRequest,
   type RoomDocument
 } from './document'
@@ -374,7 +375,10 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
    */
   protected override checkState(): void {
     if (!this.room) return
-    if (this.room.waitingSince === undefined) this.save({ ...this.room, waitingSince: Date.now() })
+    if (!isIdleTimeKnown(this.room)) {
+      const { revision } = this.room
+      this.save({ ...this.room, idle: { since: Date.now(), revision } })
+    }
     this.dropLostConnections()
     this.clock.check()
     this.reportSoon()
@@ -385,7 +389,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     super.prepare()
     if (!this.room) return
     const now = Date.now()
-    if (waitsUntil(this.room) <= now) return this.closeIdleRoom()
+    if (idlesUntil(this.room) <= now) return this.closeIdleRoom()
     const expired = membersOf(this.room.game).filter(
       ({ offlineUntil }) => offlineUntil !== null && offlineUntil <= now
     )
@@ -416,7 +420,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     const { game } = this.room
     const deadlines = membersOf(game).map(member => member.offlineUntil ?? Infinity)
     const retryAt = isReportPending(this.room) ? this.reportRetryAt : null
-    deadlines.push(this.nextAuditAt(game, Date.now()), waitsUntil(this.room), retryAt ?? Infinity)
+    deadlines.push(this.nextAuditAt(game, Date.now()), idlesUntil(this.room), retryAt ?? Infinity)
     return Math.min(...deadlines)
   }
 
@@ -453,7 +457,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     this.commit(disconnectMembers(this.room!.game, playerIds, offlineUntil))
   }
 
-  /** Sends everybody away, because no match has begun for too long. */
+  /** Sends everybody away, because nobody has played for too long. */
   private closeIdleRoom(): void {
     const { game } = this.room!
     const sockets = this.currentSockets()

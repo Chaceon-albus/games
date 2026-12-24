@@ -41,8 +41,8 @@ export const SOCKET_SILENCE_TIMEOUT_MS = 150 * SECOND
 // Membership and presence
 export const RESERVATION_TTL_MS = MINUTE
 export const DISCONNECT_GRACE_MS = MINUTE
-// How long a room waits for the next match before it closes, even if a player is ready
-export const ROOM_WAITING_LIMIT_MS = 30 * MINUTE
+// How long a room stays open in which nobody plays, neither between two matches nor in one
+export const ROOM_IDLE_LIMIT_MS = 30 * MINUTE
 
 // Upkeep of the Durable Objects. Every alarm costs a request and a written row of the daily free quota.
 export const MIN_AUDIT_INTERVAL_MS = MINUTE
