@@ -256,7 +256,7 @@ describe('requests', () => {
     const again = await table.players[0]!.enterRoom(table.roomId)
     expect(await again.request('place_stone', move, requestId)).toBe('ok')
     expect(again.state.history).toHaveLength(2)
-    expect(again.state.revision).toBe(revision + 1)
+    expect(again.state.revision).toBe(revision)
   })
 
   it('that change nothing are acknowledged without a broadcast', async () => {
@@ -576,14 +576,20 @@ describe('admission', () => {
   it('replaces the previous socket of the player, whose late end changes nothing', async () => {
     const { roomId, players, sockets } = await openRoom(['甲', '乙'])
     const [first, opponent] = sockets
+    // The reply comes after everything that was still on its way.
+    expect(await opponent!.request('toggle_ready', { ready: false })).toBe('ok')
+    const seen = opponent!.frames.length
     const second = await players[0]!.enterRoom(roomId)
     expect(await first!.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
     expect(second.authenticated!.room).toEqual({ roomId, role: 'host', resumed: true })
+    expect(second.state).toEqual(first!.state)
+    // Changing sockets is worth neither a message nor a snapshot to the others.
+    expect(await opponent!.request('toggle_ready', { ready: false })).toBe('ok')
+    expect(opponent!.frames.length).toBe(seen + 1)
+
     expect(await second.request('toggle_ready', { ready: true })).toBe('ok')
     await settle([second, opponent!])
     expect(opponent!.state.host).toMatchObject({ isOffline: false, isReady: true })
-    // Changing sockets is not worth a message.
-    expect(opponent!.systemTexts.some(text => text.includes('重新连接'))).toBe(false)
   })
 
   it('leaves a superseded socket no way to act, or to end the connection of its successor', async () => {

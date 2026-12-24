@@ -170,8 +170,8 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     if (stored && isClosed(stored)) return refuse('ROOM_UNAVAILABLE', 'The room has closed')
 
     const { playerId, nickname } = player
-    const isMember = stored !== null && this.findVisitor(membershipId) !== null
-    if (stored && !isMember && state === 'confirmed') {
+    const member = stored && this.findVisitor(membershipId)
+    if (stored && !member && state === 'confirmed') {
       this.save(requestReport(stored, [membershipId]))
       return refuse('NOT_ROOM_MEMBER', 'This visit has ended')
     }
@@ -184,7 +184,10 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
       return change
     }
 
-    this.save({ ...advance(room, change.state), nextGeneration: generation + 1 })
+    // Clients change their socket every few minutes, and that looks the same to everybody else.
+    const isUnnoticed = member?.offlineUntil === null
+    const next = isUnnoticed ? { ...room, game: change.state } : advance(room, change.state)
+    this.save({ ...next, nextGeneration: generation + 1 })
     // A player acts through one socket at a time, whichever visit an older one belongs to.
     const superseded = this.openSockets().filter(socket => socket.connection.playerId === playerId)
     this.establish(ws, connectionId, { playerId, instanceId, generation })
@@ -197,10 +200,11 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
         connectionId,
         playerId,
         nickname,
-        room: { roomId: this.roomId, role, resumed: isMember }
+        room: { roomId: this.roomId, role, resumed: member !== null }
       }
     })
-    this.announce(change.events)
+    if (isUnnoticed) send(ws, createSnapshots(this.room!)(playerId))
+    else this.announce(change.events)
     this.reportSoon()
     return null
   }
