@@ -7,5 +7,4 @@ deployment/
 docker-compose.yml
 
 # Not written in this style
-REFACTOR_PLAN.md
 pnpm-lock.yaml
