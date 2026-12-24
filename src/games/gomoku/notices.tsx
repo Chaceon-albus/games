@@ -25,7 +25,7 @@ export function Notices() {
         unstyled: true,
         classNames: {
           toast: cn(
-            'flex w-fit! rounded-lg border bg-popover px-4 py-2 text-sm text-popover-foreground shadow-md shadow-black/5',
+            'inset-x-0 flex w-fit! rounded-lg border bg-popover px-4 py-2 text-sm text-popover-foreground shadow-md shadow-black/5',
             isBesideBoard
               ? // What is left of the width beside the smallest board
                 'mr-2 ml-auto max-w-[min(16rem,100vw-328px)] text-balance'
