@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { roomState, serverFrames } from '@shared/gomoku/fixtures'
 import type { RoomStateView } from '@shared/gomoku/protocol'
 import { createGomokuClient } from './client/client'
-import { errorResponse, FakeServer, type FakeSession } from './client/fake-server'
+import { createTicket, errorResponse, FakeServer, type FakeSession } from './client/fake-server'
 import { GomokuClientProvider } from './client/react'
 import { Gomoku } from './gomoku'
 
@@ -54,13 +54,6 @@ async function openPage(session: FakeSession | null) {
 
 const push = (type: string, data: unknown) => server.socket.receive(JSON.stringify({ type, data }))
 
-const enterLobby = () =>
-  settle(() => {
-    server.socket.open()
-    push('authenticated', { ...serverFrames.authenticated.data, room: null })
-    push('room_list', serverFrames.room_list.data)
-  })
-
 const enterRoom = (room: RoomStateView) =>
   settle(() => {
     server.socket.open()
@@ -73,8 +66,11 @@ const reconnect = () => settle(() => window.dispatchEvent(new Event('online')))
 
 const button = (name: string) => screen.queryByRole('button', { name })
 const click = (name: string) => settle(() => button(name)!.click())
-const sent = (action: string) =>
-  server.sockets.flatMap(socket => socket.sent).filter(frame => frame.includes(`"${action}"`))
+/** To the lobby or to any room */
+const sent = (action: string) => [
+  ...server.lobbyRequests.filter(request => request.action === action),
+  ...server.sockets.flatMap(socket => socket.sent).filter(frame => frame.includes(`"${action}"`))
+]
 
 describe('a room in which another tab may have started a match', () => {
   /** The tab takes the session over, leaves the room, enters it again and closes. */
@@ -124,11 +120,10 @@ describe('a room in which another tab may have started a match', () => {
 
   it('is not left by calling off the join that had led there', async () => {
     await openPage(signedIn(null))
-    await enterLobby()
     await click(`观战 ${roomState.name}`)
-    const { requestId } = JSON.parse(sent('join_room')[0]) as { requestId: string }
     server.session!.roomId = ROOM
-    await settle(() => push('action_ack', { ...serverFrames.action_ack.data, requestId }))
+    const place = { roomId: ROOM, ticket: createTicket(999), expiresInMs: 30_000 }
+    await settle(() => server.answerLobbyRequest(Response.json(place)))
     expect(button('取消')).toBeInTheDocument()
     await loseConnection()
     useOtherTab()

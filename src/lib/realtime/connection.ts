@@ -15,11 +15,32 @@ export interface RealtimeState {
   retryAt: number | null // epoch ms
 }
 
-/** Where one attempt connects to, and the frame that authenticates it. */
-export interface Destination {
+/** Where one attempt leads to. */
+export type Destination<Frame, Ack, Code extends string> =
+  SocketDestination | PolledDestination<Frame, Ack, Code>
+
+/** Reports by itself what happens. The first frame authenticates the connection. */
+export interface SocketDestination {
   url: string
   firstFrame: string
 }
+
+/**
+ * Has to be asked what has happened, which is enough where that is not urgent. A proxy that charges for
+ * the time a connection is open then charges for next to nothing. Both functions have to settle by
+ * themselves, whatever happens to the network.
+ */
+export interface PolledDestination<Frame, Ack, Code extends string> {
+  /** Takes over what is new. Calls confirm() with the first answer. */
+  poll(signal: AbortSignal): Promise<PollResult>
+  /**
+   * Resolves with null if there was no answer. The request is then sent again later, and nobody knows
+   * what the first one has done.
+   */
+  send(frame: Frame, signal: AbortSignal, isRepeated: boolean): Promise<Reply<Ack, Code> | null>
+}
+
+export type PollResult = 'changed' | 'unchanged' | RetryPace
 
 /** How long to wait before the next attempt. A server that asked for quiet gets the longest delay. */
 export type RetryPace = 'soon' | 'slow'
@@ -28,12 +49,12 @@ export type RetryPace = 'soon' | 'slow'
  * What the owner of the connection decides. prepare() and lost() may also call connect() or stop()
  * themselves. That supersedes the attempt they were asked about, and their return value is ignored.
  */
-export interface RealtimeHandlers {
+export interface RealtimeHandlers<Frame, Ack, Code extends string> {
   /**
-   * Starts every attempt: finds the destination and fetches a fresh ticket for it. Has to settle by
-   * itself, whatever happens to the network.
+   * Starts every attempt: finds the destination, and fetches a fresh ticket if that needs one. Has to
+   * settle by itself, whatever happens to the network.
    */
-  prepare(signal: AbortSignal): Promise<Destination | RetryPace>
+  prepare(signal: AbortSignal): Promise<Destination<Frame, Ack, Code> | RetryPace>
   /**
    * Handles one text frame. Calls confirm() on the first snapshot, and adopt() once the server has
    * accepted a connection. A late frame comes from a connection that has been replaced meanwhile.
@@ -41,7 +62,10 @@ export interface RealtimeHandlers {
   receive(text: string, isLate: boolean): void
   /** The attempt failed or the connection broke. The code is null if the server did not close it. */
   lost(closeCode: number | null): RetryPace
-  /** Asked at every beat of a working connection. One that is not needed is given up. */
+  /**
+   * Asked before every beat, poll and new attempt. While the answer is no, a socket is given up and
+   * nobody polls.
+   */
   isNeeded(): boolean
   /** The state has changed. */
   changed(state: RealtimeState): void
@@ -58,6 +82,9 @@ export interface RealtimeOptions {
   reconnectMaxMs: number
   reconnectResetAfterMs: number
   requestTimeLimitMs: number
+  /** The pause between two polls. It grows while nothing changes, and starts over with refresh(). */
+  pollMinMs: number
+  pollMaxMs: number
   /**
    * The age at which a connection is replaced at the latest, before something on the way ends it.
    * The last quarter is random, so that clients who have come all at once do not stay in step.
@@ -79,6 +106,8 @@ interface Successor {
   isAuthenticating: boolean
 }
 
+const POLL_PAUSE_GROWTH = 1.5
+
 /**
  * Keeps one connection alive until it is told to stop.
  *
@@ -90,25 +119,28 @@ interface Successor {
  * Every transition goes through #supersede(), which moves #attempt on and tears down what the old
  * attempt owned. Asynchronous callbacks compare their attempt with the current one before they act.
  * There is one timer for this, and the status says what it is for: the deadline of a connecting step,
- * the heartbeat while synced, or the next attempt while waiting.
+ * the heartbeat or the next poll while synced, or the next attempt while waiting.
  *
- * A second timer gives a synced connection a successor at a certain age. The status stays the same
- * until that one takes over, and also if it fails: then the timer tries again.
+ * A second timer gives a synced socket a successor at a certain age. The status stays the same until
+ * that one takes over, and also if it fails: then the timer tries again.
  *
- * One that nobody needs is closed at the next beat. It is then resting, and goes on with connecting as
- * soon as the page is shown.
+ * A socket that nobody needs is closed at the next beat. The connection is then resting, and goes on
+ * with connecting as soon as the page is shown. A polled destination stays synced all the time, because
+ * nothing is open between two polls. Only the next poll waits until the page is shown.
  */
-export class RealtimeConnection<Ack, Code extends string> {
-  readonly #handlers: RealtimeHandlers
+export class RealtimeConnection<Frame, Ack, Code extends string> {
+  readonly #handlers: RealtimeHandlers<Frame, Ack, Code>
   readonly #options: RealtimeOptions
-  readonly #requests: PendingRequests<Ack, Code>
+  readonly #requests: PendingRequests<Frame, Ack, Code>
 
   #status: RealtimeStatus = 'idle'
   #attempt = 0
   #failures = 0
   #retryAt: number | null = null
 
-  #preparation: AbortController | null = null
+  /** Ends together with the attempt. */
+  #abortion: AbortController | null = null
+  #polled: PolledDestination<Frame, Ack, Code> | null = null
   #socket: WebSocket | null = null
   #socketCreatedAt = 0
   #successor: Successor | null = null
@@ -125,7 +157,13 @@ export class RealtimeConnection<Ack, Code extends string> {
   #isPingUnanswered = false
   #hasAskedAgain = false
 
-  constructor(handlers: RealtimeHandlers, options: RealtimeOptions) {
+  /** The poll under way */
+  #poll: AbortController | null = null
+  #polledAt = 0
+  #pollPauseMs = 0
+  readonly #refreshes: ((result: PollResult) => void)[] = []
+
+  constructor(handlers: RealtimeHandlers<Frame, Ack, Code>, options: RealtimeOptions) {
     this.#handlers = handlers
     this.#options = options
     this.#requests = new PendingRequests(options.requestTimeLimitMs)
@@ -159,12 +197,18 @@ export class RealtimeConnection<Ack, Code extends string> {
 
   /** The first snapshot is in. Repeats the requests that the previous connection left unanswered. */
   confirm(): void {
-    if (this.#status !== 'connecting' || !this.#socket) return
+    if (this.#status !== 'connecting') return
     const socket = this.#socket
-    this.#startLife()
-    this.#setStatus('synced')
-    this.#requests.resend(frame => socket.send(frame))
-    this.#ping(socket)
+    if (socket) {
+      this.#startLife()
+      this.#setStatus('synced')
+      this.#requests.resend(frame => sendFrame(socket, frame))
+      this.#ping(socket)
+    } else if (this.#polled) {
+      this.#syncedAt = Date.now()
+      this.#setStatus('synced')
+      this.#requests.resend((frame, id) => void this.#deliver(frame, id, true))
+    }
   }
 
   /** The server has accepted a connection. If that is the successor, it takes over. */
@@ -182,8 +226,31 @@ export class RealtimeConnection<Ack, Code extends string> {
     this.#failures = 0
     // Whatever the old connection has not answered by now, the server may have ignored.
     this.#requests.interrupt()
-    this.#requests.resend(frame => socket.send(frame))
+    this.#requests.resend(frame => sendFrame(socket, frame))
     this.#ping(socket)
+  }
+
+  /**
+   * Polls at once, and from then on as often as in the beginning. Resolves with what has come of it,
+   * or with 'soon' if the connection ends before that. There is nothing to do for a socket.
+   */
+  refresh(): Promise<PollResult> {
+    if (this.#status !== 'synced' || !this.#polled) return Promise.resolve('soon')
+    this.#pollPauseMs = 0
+    return new Promise(resolve => {
+      this.#refreshes.push(resolve)
+      void this.#pollNow()
+    })
+  }
+
+  /** Somebody is using the page, so the next poll must not take longer than in the beginning. */
+  hurry(): void {
+    const { pollMinMs } = this.#options
+    if (this.#status !== 'synced' || !this.#polled || this.#pollPauseMs <= pollMinMs) return
+    this.#pollPauseMs = pollMinMs
+    // The clock may have been set back.
+    const sincePoll = Math.max(Date.now() - this.#polledAt, 0)
+    if (!this.#poll) this.#pollAfter(pollMinMs - sincePoll)
   }
 
   /** Checks a connection that may have died unnoticed, or retries at once instead of waiting. */
@@ -199,6 +266,8 @@ export class RealtimeConnection<Ack, Code extends string> {
       // An attempt from before the page was frozen may never finish.
       const isOverdue = Date.now() - this.#stepStartedAt >= this.#options.stepTimeoutMs
       if (isOverdue) this.connect()
+    } else if (this.#polled) {
+      void this.refresh()
     } else if (this.#socket?.readyState !== WebSocket.OPEN) {
       // The server may have closed it in favour of a successor. That one has a deadline of its own.
       if (!this.#successor?.isAuthenticating) this.#lose(null)
@@ -212,19 +281,21 @@ export class RealtimeConnection<Ack, Code extends string> {
    * Sends a request and resolves with its reply. A request that loses its connection is repeated on
    * the next one, unless survivesReconnect is false. That one then fails with TIMEOUT.
    */
-  request(id: string, frame: string, { survivesReconnect = true } = {}): Promise<Reply<Ack, Code>> {
-    if (this.#status !== 'synced' || !this.#socket) {
-      return Promise.resolve({ ok: false, code: 'NOT_CONNECTED' })
-    }
+  request(id: string, frame: Frame, { survivesReconnect = true } = {}): Promise<Reply<Ack, Code>> {
+    if (this.#status !== 'synced') return Promise.resolve({ ok: false, code: 'NOT_CONNECTED' })
     const { maxRepeatableRequests } = this.#options
     if (survivesReconnect && this.#requests.repeatableCount >= maxRepeatableRequests) {
       return Promise.resolve({ ok: false, code: 'RATE_LIMITED' })
     }
     const reply = this.#requests.add(id, frame, survivesReconnect)
-    this.#socket.send(frame)
-    // Finds out now whether the connection still works. Waiting for the next beat could take longer
-    // than the request may live, and then nothing would be left to repeat.
-    if (!this.#isPingUnanswered) this.#ping(this.#socket)
+    if (this.#socket) {
+      sendFrame(this.#socket, frame)
+      // Finds out now whether the connection still works. Waiting for the next beat could take longer
+      // than the request may live, and then nothing would be left to repeat.
+      if (!this.#isPingUnanswered) this.#ping(this.#socket)
+    } else {
+      void this.#deliver(frame, id, false)
+    }
     return reply
   }
 
@@ -239,20 +310,94 @@ export class RealtimeConnection<Ack, Code extends string> {
 
   async #run(attempt: number): Promise<void> {
     this.#stepStartedAt = Date.now()
-    this.#preparation = new AbortController()
-    let destination: Destination | RetryPace
-    try {
-      destination = await this.#handlers.prepare(this.#preparation.signal)
-    } catch (error) {
-      console.error(error)
-      destination = 'soon'
-    }
+    this.#abortion = new AbortController()
+    const { signal } = this.#abortion
+    const destination = await guard(() => this.#handlers.prepare(signal), 'soon')
     if (attempt !== this.#attempt) return
-    if (typeof destination === 'string') this.#wait(destination)
-    else this.#open(attempt, destination)
+    if (typeof destination === 'string') {
+      this.#wait(destination)
+    } else if ('url' in destination) {
+      this.#open(attempt, destination)
+    } else {
+      this.#polled = destination
+      this.#pollPauseMs = 0
+      this.#stepStartedAt = Date.now()
+      void this.#pollNow()
+    }
   }
 
-  #open(attempt: number, { url, firstFrame }: Destination): void {
+  /** Polls in place of a poll that may be under way. */
+  async #pollNow(): Promise<void> {
+    clearTimeout(this.#timer)
+    this.#poll?.abort()
+    const poll = new AbortController()
+    this.#poll = poll
+    const result = await guard(() => this.#polled!.poll(poll.signal), 'soon')
+    // Another poll or another attempt has taken its place.
+    if (poll !== this.#poll) return
+    this.#poll = null
+    this.#polledAt = Date.now()
+
+    const { pollMinMs, pollMaxMs } = this.#options
+    if (this.#status !== 'synced') {
+      this.#wait(result === 'slow' ? 'slow' : 'soon')
+      return
+    }
+    if (result === 'soon') {
+      // The browser may only have found out now that its last connection has died.
+      if (this.#hasAskedAgain) {
+        this.#lose(null)
+        return
+      }
+      this.#hasAskedAgain = true
+      void this.#pollNow()
+      return
+    }
+    this.#hasAskedAgain = false
+    if (result === 'changed') {
+      this.#pollPauseMs = pollMinMs
+    } else if (result === 'unchanged') {
+      const longerMs = Math.max(this.#pollPauseMs * POLL_PAUSE_GROWTH, pollMinMs)
+      this.#pollPauseMs = Math.min(longerMs, pollMaxMs)
+    } else {
+      // The server wants fewer polls, but what the page shows is still good enough to go on with.
+      this.#pollPauseMs = pollMaxMs
+    }
+    this.#pollAfter(this.#pollPauseMs)
+    this.#finishRefreshes(result)
+  }
+
+  /** Plans the next poll. One that is under way would be outdated by then. */
+  #pollAfter(delayMs: number): void {
+    this.#poll?.abort()
+    this.#poll = null
+    this.#startTimer(delayMs, () => {
+      // Otherwise there is no other poll until the page is shown, see wake().
+      if (this.#handlers.isNeeded()) void this.#pollNow()
+    })
+  }
+
+  #finishRefreshes(result: PollResult): void {
+    for (const resolve of this.#refreshes.splice(0)) resolve(result)
+  }
+
+  /** Sends a request to a polled destination, which answers it directly. */
+  async #deliver(frame: Frame, id: string, isRepeated: boolean): Promise<void> {
+    const attempt = this.#attempt
+    const { signal } = this.#abortion!
+    const reply = await guard(() => this.#polled!.send(frame, signal, isRepeated), null)
+    if (attempt !== this.#attempt) return
+    if (!reply) {
+      this.#lose(null)
+      return
+    }
+    this.#requests.settle(id, reply)
+    // Whatever the request has changed is news as well, unless it leads to another destination now.
+    this.#pollPauseMs = 0
+    this.#pollAfter(0)
+  }
+
+  #open(attempt: number, { url, firstFrame }: SocketDestination): void {
     let socket: WebSocket
     try {
       socket = this.#options.createSocket(url)
@@ -322,7 +467,7 @@ export class RealtimeConnection<Ack, Code extends string> {
     try {
       const destination = await this.#handlers.prepare(preparation.signal)
       if (successor !== this.#successor) return
-      if (typeof destination === 'string') {
+      if (typeof destination === 'string' || !('url' in destination)) {
         this.#dropSuccessor()
         return
       }
@@ -388,10 +533,11 @@ export class RealtimeConnection<Ack, Code extends string> {
   }
 
   #beat(socket: WebSocket): void {
-    if (this.#handlers.isNeeded()) {
-      this.#ping(socket)
-      return
-    }
+    if (this.#handlers.isNeeded()) this.#ping(socket)
+    else this.#rest()
+  }
+
+  #rest(): void {
     this.#supersede()
     this.#setStatus('resting')
   }
@@ -438,18 +584,26 @@ export class RealtimeConnection<Ack, Code extends string> {
     const baseMs = pace === 'slow' ? reconnectMaxMs : reconnectBaseMs
     const delay = backoffDelay(this.#failures, { baseMs, maxMs: reconnectMaxMs }, random)
     this.#retryAt = Date.now() + delay
-    this.#startTimer(delay, () => this.connect())
+    this.#startTimer(delay, () => {
+      if (this.#handlers.isNeeded()) this.connect()
+      else this.#rest()
+    })
     this.#setStatus('waiting')
   }
 
-  /** Ends the current attempt, with its socket, its timer and its HTTP requests. */
+  /** Ends the current attempt, with its socket, its timers and its HTTP requests. */
   #supersede(): void {
     this.#attempt++
     clearTimeout(this.#timer)
     clearTimeout(this.#renewalTimer)
     this.#retryAt = null
-    this.#preparation?.abort()
-    this.#preparation = null
+    this.#abortion?.abort()
+    this.#abortion = null
+
+    this.#polled = null
+    this.#poll?.abort()
+    this.#poll = null
+    this.#finishRefreshes('soon')
 
     discard(this.#socket)
     discard(this.#predecessor)
@@ -481,6 +635,20 @@ export class RealtimeConnection<Ack, Code extends string> {
     clearTimeout(this.#timer)
     this.#timer = setTimeout(run, delayMs)
   }
+}
+
+/** A bug in a handler must not stop the connection for good. */
+async function guard<T, const F>(run: () => Promise<T>, fallback: F): Promise<T | F> {
+  try {
+    return await run()
+  } catch (error) {
+    console.error(error)
+    return fallback
+  }
+}
+
+function sendFrame(socket: WebSocket, frame: unknown): void {
+  socket.send(JSON.stringify(frame))
 }
 
 function discard(socket: WebSocket | null): void {

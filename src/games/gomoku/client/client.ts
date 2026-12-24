@@ -4,7 +4,8 @@ import {
   CONNECTION_RENEWAL_MS,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
-  LOBBY_BACKGROUND_LIMIT_MS,
+  LOBBY_POLL_MAX_MS,
+  LOBBY_POLL_MIN_MS,
   RECONNECT_BASE_DELAY_MS,
   RECONNECT_MAX_DELAY_MS,
   RECONNECT_RESET_AFTER_MS,
@@ -16,16 +17,19 @@ import { chatPace, extendBusy } from '@shared/gomoku/pace'
 import {
   CLOSE,
   DEFAULT_ROOM_CONFIG,
+  enterRequestSchema,
   HEARTBEAT_PING,
   HEARTBEAT_PONG,
-  lobbyClientFrameSchema,
+  leaveRequestSchema,
   PROTOCOL_VERSION,
   roomClientFrameSchema,
   type AuthenticateFrame,
   type ChatMessage,
   type ClientAction,
   type Coord,
-  type LobbyClientFrame,
+  type EnterRequest,
+  type EnterResponse,
+  type LeaveRequest,
   type LobbyRoom,
   type RoomClientFrame,
   type RoomConfig,
@@ -37,6 +41,8 @@ import { cleanDisplayText, normalizeNickname } from '@shared/gomoku/text'
 import {
   RealtimeConnection,
   type Destination,
+  type PolledDestination,
+  type PollResult,
   type RealtimeState,
   type RetryPace
 } from '@/lib/realtime/connection'
@@ -74,10 +80,14 @@ export function createGomokuClient(options: GomokuClientOptions = {}): GomokuCli
 }
 
 type FrameData<T extends ServerFrame['type']> = Extract<ServerFrame, { type: T }>['data']
-type AckData = FrameData<'action_ack'>
-type ServerReply = Reply<AckData, ClientErrorCode>
-type WithoutId<F> = F extends { requestId: string } ? Omit<F, 'requestId'> : never
-type RequestBody = WithoutId<LobbyClientFrame | RoomClientFrame>
+/** The lobby takes requests over HTTP, a room over its socket. */
+type LobbyRequest = EnterRequest | LeaveRequest
+type OutgoingFrame = LobbyRequest | RoomClientFrame
+/** Only an entry is answered with more than that it has worked. */
+type Ack = EnterResponse | null
+type ServerReply = Reply<Ack, ClientErrorCode>
+type WithoutIds<F> = F extends OutgoingFrame ? Omit<F, 'requestId' | 'playerId'> : never
+type RequestBody = WithoutIds<OutgoingFrame>
 type EntryBody = Extract<RequestBody, { action: 'create_room' | 'join_room' }>
 
 /** A public call that is still under way. */
@@ -92,11 +102,14 @@ interface Entry {
   call: Call
   roomId: string | null // null until the lobby has picked the code of a new room
   isAccepted: boolean // the lobby has reserved the place
+  ticket: string | null // came with the place, for the first attempt to get there
 }
 
 /** leaveRoom(), until the server has confirmed that the player is out. */
 interface Departure {
   call: Call
+  /** The same for every attempt. The lobby then knows one that arrives after the player has moved on. */
+  requestId: string
   roomId: string | null // null for a new room whose code has not arrived
   /** A cancelled entry that the lobby has yet to answer. Leaving first would let the entry win. */
   openEntry: Entry | null
@@ -141,7 +154,7 @@ const INITIAL_STATE: GomokuState = {
 class Client implements GomokuClient {
   readonly #api: GomokuApi
   readonly #socketUrl: string
-  readonly #connection: RealtimeConnection<AckData, ClientErrorCode>
+  readonly #connection: RealtimeConnection<OutgoingFrame, Ack, ClientErrorCode>
   readonly #ownership = new TabOwnership(TAB_KEY)
   readonly #page: LoadedPage
 
@@ -164,6 +177,16 @@ class Client implements GomokuClient {
   #entry: Entry | null = null
   #departure: Departure | null = null
   readonly #calls = new Set<Call>()
+
+  /**
+   * Nobody needs to know at once what happens there, so it is not worth a socket. #request() builds
+   * nothing but lobby requests while the connection leads there.
+   */
+  readonly #lobby: PolledDestination<OutgoingFrame, Ack, ClientErrorCode> = {
+    poll: signal => this.#pollRooms(signal),
+    send: (request, signal, isRepeated) =>
+      this.#askLobby(request as LobbyRequest, signal, isRepeated)
+  }
 
   #registration: Promise<ActionResult> | null = null
   #logout: Promise<ActionResult> | null = null
@@ -199,6 +222,8 @@ class Client implements GomokuClient {
         reconnectMaxMs: RECONNECT_MAX_DELAY_MS,
         reconnectResetAfterMs: RECONNECT_RESET_AFTER_MS,
         requestTimeLimitMs: REQUEST_RESEND_WINDOW_MS,
+        pollMinMs: LOBBY_POLL_MIN_MS,
+        pollMaxMs: LOBBY_POLL_MAX_MS,
         renewAfterMs: CONNECTION_RENEWAL_MS,
         replacedCode: CLOSE.SESSION_REPLACED.code,
         maxRepeatableRequests: COMPLETED_REQUESTS_KEPT,
@@ -233,6 +258,7 @@ class Client implements GomokuClient {
       page: watchPage({
         onOffline: () => this.#connection.abandon(),
         onWake: reason => this.#connection.wake(reason),
+        onActivity: () => this.#connection.hurry(),
         onHide: () => this.#ownership.release()
       })
     }
@@ -384,8 +410,13 @@ class Client implements GomokuClient {
 
   #enterRoom(roomId: string | null, body: EntryBody): Promise<ActionResult> {
     const isMoving = this.#entry !== null || this.#departure !== null
-    if (isMoving || !this.#isLive('lobby')) return refuse('NOT_CONNECTED')
-    const entry: Entry = { call: this.#begin(body.action), roomId, isAccepted: false }
+    if (isMoving || !this.#isLive('lobby') || !this.#isUpToDate()) return refuse('NOT_CONNECTED')
+    const entry: Entry = {
+      call: this.#begin(body.action),
+      roomId,
+      isAccepted: false,
+      ticket: null
+    }
     this.#entry = entry
     void this.#requestEntry(entry, body)
     return entry.call.result
@@ -393,7 +424,7 @@ class Client implements GomokuClient {
 
   async #requestEntry(entry: Entry, body: EntryBody): Promise<void> {
     const reply = await this.#request(body)
-    const roomId = (reply.ok ? reply.ack.roomId : null) ?? entry.roomId
+    const roomId = (reply.ok ? reply.ack?.roomId : null) ?? entry.roomId
     if (this.#departure?.openEntry === entry) {
       this.#continueDeparture(this.#departure, roomId, reply)
       return
@@ -402,7 +433,8 @@ class Client implements GomokuClient {
     if (this.#entry !== entry || entry.isAccepted) return
 
     if (reply.ok) {
-      // The schema guarantees that this reply names the room.
+      // Only the answer to a departure is empty.
+      entry.ticket = reply.ack!.ticket
       this.#headFor(roomId!)
       this.#connection.connect()
       return
@@ -425,6 +457,7 @@ class Client implements GomokuClient {
 
     const departure: Departure = {
       call: this.#begin('leave_room'),
+      requestId: createRandomId(),
       roomId,
       openEntry: this.#entry?.isAccepted === false ? this.#entry : null,
       isSent: false,
@@ -443,14 +476,18 @@ class Client implements GomokuClient {
   #continueDeparture(departure: Departure, roomId: string | null, reply: ServerReply): void {
     departure.openEntry = null
     departure.roomId = roomId
-    if (reply.ok || reply.code === 'TIMEOUT') {
+    if (reply.ok) {
       this.#leaveThroughLobby(departure)
-      return
+    } else if (reply.code === 'TIMEOUT') {
+      // The entry may still be on its way, and must not be overtaken by the departure. So this ends
+      // the request, if there is one, and asks where the player is.
+      this.#connection.connect()
+    } else {
+      // A refused entry leaves nothing to undo. If the player turns out to be in another room, that is
+      // not the one they have just given up.
+      this.#finishDeparture(OK)
+      if (reply.code === 'ALREADY_IN_ROOM') this.#verifyNow()
     }
-    // A refused entry leaves nothing to undo. If the player turns out to be in another room, that is
-    // not the one they have just given up.
-    this.#finishDeparture(OK)
-    if (reply.code === 'ALREADY_IN_ROOM') this.#verifyNow()
   }
 
   /** The lobby can end a membership while the room itself is out of reach. */
@@ -461,15 +498,17 @@ class Client implements GomokuClient {
       this.#aim(LOBBY)
       this.#connection.connect()
     }
-    // Otherwise the way to the lobby is already being sought, and its first snapshot goes on here.
+    // Otherwise the way to the lobby is already being sought, and its first answer goes on here.
   }
 
   async #sendLeave(departure: Departure): Promise<void> {
     // A room ends the visit of this socket, but the lobby ends whatever visit the player is on.
     if (this.#target.target === 'lobby' && !this.#isUpToDate()) return
     departure.isSent = true
-    // Never repeated as such. If the connection breaks, the next one is asked anew.
-    const reply = await this.#request({ action: 'leave_room' }, { survivesReconnect: false })
+    // The connection must not repeat it by itself. If it breaks, verify has to be asked first.
+    const { requestId } = departure
+    const options = { requestId, survivesReconnect: false }
+    const reply = await this.#request({ action: 'leave_room' }, options)
     if (this.#departure !== departure) return
     departure.isSent = false
 
@@ -489,8 +528,13 @@ class Client implements GomokuClient {
 
   // Other actions
 
-  refreshRooms(): Promise<ActionResult> {
-    return this.#perform('lobby', { action: 'list_rooms' })
+  async refreshRooms(): Promise<ActionResult> {
+    if (!this.#isLive('lobby')) return failure('NOT_CONNECTED')
+    const result = await this.#connection.refresh()
+    if (result === 'slow') return failure('RATE_LIMITED')
+    if (result !== 'soon') return OK
+    // The connection to the lobby also ends when the player goes to a room.
+    return failure(this.#target.target === 'lobby' ? 'NOT_CONNECTED' : 'CANCELLED')
   }
 
   setReady(ready: boolean): Promise<ActionResult> {
@@ -604,13 +648,17 @@ class Client implements GomokuClient {
     return this.#connection.status === 'synced' && this.#target.target === where
   }
 
-  #request(body: RequestBody, options?: { survivesReconnect: boolean }): Promise<ServerReply> {
-    const requestId = createRandomId()
+  #request(
+    body: RequestBody,
+    { requestId = createRandomId(), survivesReconnect = true } = {}
+  ): Promise<ServerReply> {
     const isLobby = this.#target.target === 'lobby'
-    const schema = isLobby ? lobbyClientFrameSchema : roomClientFrameSchema
-    const frame = schema.safeParse({ ...body, requestId })
+    const lobbySchema = body.action === 'leave_room' ? leaveRequestSchema : enterRequestSchema
+    const frame = isLobby
+      ? lobbySchema.safeParse({ ...body, requestId, playerId: this.#state.player?.playerId })
+      : roomClientFrameSchema.safeParse({ ...body, requestId })
     if (!frame.success) return refuse('INVALID_PAYLOAD')
-    return this.#connection.request(requestId, JSON.stringify(frame.data), options)
+    return this.#connection.request(requestId, frame.data, { survivesReconnect })
   }
 
   #begin(action: ClientAction): Call {
@@ -655,7 +703,9 @@ class Client implements GomokuClient {
 
   // Finding the way
 
-  async #prepare(signal: AbortSignal): Promise<Destination | RetryPace> {
+  async #prepare(
+    signal: AbortSignal
+  ): Promise<Destination<OutgoingFrame, Ack, ClientErrorCode> | RetryPace> {
     const isRenewal = this.#connection.status === 'synced'
     // Renewing a working connection must not move the player. Whatever does so connects anew, and
     // still has to find out whether another tab was there.
@@ -680,23 +730,32 @@ class Client implements GomokuClient {
     }
 
     const target = this.#target
-    const answer = await this.#api.issueTicket(target, signal)
-    if (signal.aborted) return 'soon'
-    if (!answer.ok) {
-      if (answer.code === 'INVALID_SESSION') this.#endSession()
-      if (answer.code === 'NOT_ROOM_MEMBER' && !isRenewal) this.#reconsider(answer.code)
-      return paceAfter(answer.code)
+    if (target.target === 'lobby') return this.#lobby
+    let ticket = this.#entry?.ticket ?? null
+    // It works only once.
+    if (this.#entry) this.#entry.ticket = null
+    if (!ticket) {
+      const answer = await this.#api.issueTicket(target, signal)
+      if (signal.aborted) return 'soon'
+      if (!answer.ok) {
+        if (answer.code === 'INVALID_SESSION') this.#endSession()
+        if (answer.code === 'NOT_ROOM_MEMBER' && !isRenewal) this.#reconsider(answer.code)
+        return paceAfter(answer.code)
+      }
+      ticket = answer.data.ticket
     }
-    // Another tab may have opened while the ticket was on its way, and may even have closed again.
+    // Another tab may have opened in the meantime, and may even have closed again.
     if (!this.#isUpToDate()) return 'soon'
 
     this.#serverError = null
     const authentication: AuthenticateFrame = {
       action: 'authenticate',
-      data: { protocolVersion: PROTOCOL_VERSION, ticket: answer.data.ticket }
+      data: { protocolVersion: PROTOCOL_VERSION, ticket }
     }
-    const query = target.target === 'room' ? `?roomId=${target.roomId}` : ''
-    return { url: this.#socketUrl + query, firstFrame: JSON.stringify(authentication) }
+    return {
+      url: `${this.#socketUrl}?roomId=${target.roomId}`,
+      firstFrame: JSON.stringify(authentication)
+    }
   }
 
   /**
@@ -846,6 +905,69 @@ class Client implements GomokuClient {
     this.#connection.stop(code)
   }
 
+  // The lobby
+
+  async #pollRooms(signal: AbortSignal): Promise<PollResult> {
+    if (!this.#isUpToDate()) return 'soon'
+    const answer = await this.#api.listRooms(signal)
+    // Another tab may have opened in the meantime, and may even have closed again.
+    if (signal.aborted || !this.#isUpToDate()) return 'soon'
+    if (answer.ok && answer.data.playerId === this.#state.player?.playerId) {
+      return this.#onRoomList(answer.data.rooms) ? 'changed' : 'unchanged'
+    }
+    if (answer.ok || answer.code === 'INVALID_SESSION') {
+      // The session is over or belongs to somebody else. Verify knows which.
+      this.#mustVerify = true
+      return 'soon'
+    }
+    // An older release does not know this route. It is back if a newer one had to be withdrawn.
+    if (answer.code === 'PROTOCOL_MISMATCH' || answer.code === 'NOT_FOUND') {
+      this.#halt('outdated', 'PROTOCOL_MISMATCH')
+    }
+    return paceAfter(answer.code)
+  }
+
+  /** Returns whether anything is new. */
+  #onRoomList(rooms: LobbyRoom[]): boolean {
+    const isNew = JSON.stringify(rooms) !== JSON.stringify(this.#state.rooms)
+    if (isNew) this.#set({ rooms })
+    if (this.#connection.status !== 'synced') {
+      this.#connection.confirm()
+      const departure = this.#departure
+      if (departure && !departure.openEntry && !departure.isSent) void this.#sendLeave(departure)
+    }
+    return isNew
+  }
+
+  /** Resolves with null if nobody knows whether the lobby has carried the request out. */
+  async #askLobby(
+    request: LobbyRequest,
+    signal: AbortSignal,
+    isRepeated: boolean
+  ): Promise<ServerReply | null> {
+    const answer =
+      request.action === 'leave_room'
+        ? await this.#api.leave(request, signal)
+        : await this.#api.enter(request, signal)
+    if (answer.ok) return { ok: true, ack: answer.data }
+    if (signal.aborted) return null
+    switch (answer.code) {
+      case 'INVALID_SESSION':
+        // As above. If it is still this player's, the request comes again.
+        this.#mustVerify = true
+        return null
+      case 'NETWORK_ERROR':
+      case 'INTERNAL_ERROR':
+      case 'NOT_FOUND':
+        return null
+      case 'RATE_LIMITED':
+        // The Worker refuses it before the lobby could tell whether the first one has worked.
+        return isRepeated ? { ok: false, code: 'TIMEOUT' } : answer
+      default:
+        return answer
+    }
+  }
+
   // Connection
 
   #onLost(closeCode: number | null): RetryPace {
@@ -879,13 +1001,17 @@ class Client implements GomokuClient {
   }
 
   /**
-   * A page that nobody looks at must not hold its connection for days. A proxy can charge for that
-   * time, and a room whose player has forgotten it looks to all others as if somebody waited there.
+   * A page that nobody looks at does not need the list of rooms. It must not hold its connection to a
+   * room for days either. A proxy can charge for that time, and to all others the room looks as if
+   * somebody waited there.
    */
   #isNeeded(): boolean {
+    const hiddenForMs = this.#run?.page.hiddenForMs() ?? 0
+    if (hiddenForMs === 0) return true
+    const isOnTheWay = this.#mustVerify || this.#entry !== null || this.#departure !== null
+    if (this.#target.target === 'lobby' && !isOnTheWay) return false
+    if (hiddenForMs < ROOM_BACKGROUND_LIMIT_MS) return true
     const { room } = this.#state
-    const limit = room ? ROOM_BACKGROUND_LIMIT_MS : LOBBY_BACKGROUND_LIMIT_MS
-    if ((this.#run?.page.hiddenForMs() ?? 0) < limit) return true
     if (!room || room.self.role === 'spectator') return false
     // A match would end without its player, and for one who is ready it may have begun by now. Whoever
     // is alone takes that back first, and the room decides whether it is too late.
@@ -930,9 +1056,6 @@ class Client implements GomokuClient {
       case 'authenticated':
         this.#onAuthenticated(frame.data)
         break
-      case 'room_list':
-        if (this.#target.target === 'lobby') this.#onRoomList(frame.data)
-        break
       case 'room_state':
         if (this.#target.target === 'room' && this.#target.roomId === frame.data.id) {
           this.#onRoomState(frame.data)
@@ -942,7 +1065,7 @@ class Client implements GomokuClient {
         if (this.#target.target === 'room') this.#onChatMessage(frame.data, isLate)
         break
       case 'action_ack':
-        this.#connection.settle(frame.data.requestId, { ok: true, ack: frame.data })
+        this.#connection.settle(frame.data.requestId, { ok: true, ack: null })
         break
       case 'error_message':
         this.#onErrorMessage(frame.data)
@@ -967,14 +1090,6 @@ class Client implements GomokuClient {
       })
     }
     this.#connection.adopt()
-  }
-
-  #onRoomList(rooms: LobbyRoom[]): void {
-    this.#set({ rooms })
-    if (this.#connection.status === 'synced') return
-    this.#connection.confirm()
-    const departure = this.#departure
-    if (departure && !departure.openEntry && !departure.isSent) void this.#sendLeave(departure)
   }
 
   #onRoomState(room: RoomStateView): void {

@@ -39,7 +39,7 @@ or Firefox, or use a second browser profile.
 | ------------------------------- | --------------------------------------------------------------------------------- |
 | `src/pages/`, `src/components/` | Game catalog and shared interface parts                                           |
 | `src/games/gomoku/`             | Board, lobby, room, chat and sound. `client/` holds the state of the game         |
-| `src/lib/realtime/`             | Connection lifecycle: tickets, heartbeat, retries and resending requests          |
+| `src/lib/realtime/`             | Connection lifecycle: sockets, polling, heartbeat, retries and resending requests |
 | `shared/gomoku/`                | Message types with their validation, limits and timings, used by both sides       |
 | `worker/index.ts`               | HTTP routes, origin checks, request limits, socket dispatch and the page shell    |
 | `worker/lobby/`                 | One lobby object: guest sessions, tickets, the room list and who is in which room |
@@ -47,22 +47,24 @@ or Firefox, or use a second browser profile.
 | `cloudflare.config.ts`          | Bindings, Durable Object classes and the three environments                       |
 
 1. Registering a nickname starts a guest session, kept in an HTTP-only cookie.
-2. For every connection, the client requests a ticket that is valid once and for 30 seconds, opens
-   `/ws/gomoku` and sends the ticket as its first message. No URL or log contains a credential.
+2. In the lobby, the page asks for the list of rooms every 5 seconds, and less and less often while
+   nothing changes there, down to every 30 seconds. It asks sooner when the player does something.
 3. The lobby decides who may enter a room, and the room decides everything that happens in it. Moves
-   go straight to the room.
-4. A room writes every change to its SQLite storage before it tells anyone. While nobody moves, it
+   go straight to the room, through a WebSocket.
+4. For every WebSocket, the client gets a ticket that is valid once and for 30 seconds, and sends it
+   as its first message. No URL or log contains a credential.
+5. A room writes every change to its SQLite storage before it tells anyone. While nobody moves, it
    hibernates and its sockets stay open.
-5. After a refresh, a lost connection or a deployment, the client reconnects and receives the whole
+6. After a refresh, a lost connection or a deployment, the client reconnects and receives the whole
    state again. A player who disappears keeps the seat for 60 seconds.
-6. Some proxies end every WebSocket after five minutes. So the client opens its next connection after
+7. Some proxies end every WebSocket after five minutes. So the client opens its next connection after
    two to three, and moves over once the server has accepted it. Neither player notices.
-7. A room in which nobody plays for 30 minutes closes, during a match as well as before one, even if
+8. A room in which nobody plays for 30 minutes closes, during a match as well as before one, even if
    somebody is ready. The time starts again with every move, when a match ends and when somebody takes
    a seat.
-8. A page that nobody can see gives its connection up, after 5 minutes in the lobby and after 15 in a
-   room, and connects again when it is shown. Players stay connected while they are in a match or
-   their opponent could begin one.
+9. A page that nobody can see does not ask for the list of rooms, and gives its connection to a room
+   up after 15 minutes. It catches up when it is shown. Players stay connected while they are in a
+   match or their opponent could begin one.
 
 ## Configuration
 
@@ -76,9 +78,10 @@ or Firefox, or use a second browser profile.
 
 There are no secrets to set, except [behind a reverse proxy](#behind-a-reverse-proxy). Room sizes,
 timeouts, text lengths and the pace of the chat are in `shared/gomoku/limits.ts`. Preview and
-production allow each IP address about 60 API calls and 30 socket connections a minute. Raise these
-limits in `cloudflare.config.ts` if many players share one address, for example at a school. Their
-`namespace` must not be used by another Worker in the same Cloudflare account.
+production allow each IP address about 300 looks at the list of rooms, 60 other API calls and 30
+socket connections a minute. Raise these limits in `cloudflare.config.ts` if many players share one
+address, for example at a school. Their `namespace` must not be used by another Worker in the same
+Cloudflare account.
 
 ## Deploy
 
@@ -119,8 +122,8 @@ pnpm exec cf workers deployments list --worker crystal-games
 
 The client and the Worker are always released together, and rooms with a running match switch to the
 new code at once. That drops connections for a moment. The clients come back by themselves and the
-matches continue. After an incompatible change of the socket messages, raise `PROTOCOL_VERSION` in
-`shared/gomoku/protocol.ts`, so that pages which are still open ask to be reloaded.
+matches continue. After an incompatible change of the messages between them, raise `PROTOCOL_VERSION`
+in `shared/gomoku/protocol.ts`, so that pages which are still open ask to be reloaded.
 
 ### Set up an account
 
@@ -231,11 +234,11 @@ and not in it. A preview is not needed for this, because production has no playe
      the room can take a few minutes to notice, and the minute starts then.
    - The game in a second tab takes over, and the first tab pauses.
    - Losing the connection while a room opens ends in the room or in the lobby.
-   - A page whose connection is refused tries again. In the lobby, run
-     `for (let i = 0; i < 40; i++) new WebSocket('/ws/gomoku')` in the browser console until it
-     reports refused connections, because Cloudflare counts only roughly, and reload. The page says
-     that it has lost the connection, and shows the rooms by itself within a minute or two. In a
-     room, this could last longer than a seat is kept.
+   - A page whose requests are refused tries again. In the lobby, run
+     `for (let i = 0; i < 400; i++) fetch('/api/v1/gomoku/rooms?protocolVersion=2')` in the browser
+     console until it reports the status 429, because Cloudflare counts only roughly, and reload.
+     The page says that it has lost the connection, and shows the rooms by itself within a minute or
+     two. If connections to a room were refused, this could last longer than a seat is kept.
    - A match goes on after another `pnpm deploy:production`, and after [rolling back](#roll-back) to
      the version before.
    - `pnpm exec cf observability tail --worker crystal-games` shows no cookie and no ticket.
@@ -297,14 +300,18 @@ again.
 ### Free plan
 
 The [free plan](https://developers.cloudflare.com/durable-objects/platform/pricing/) includes 100,000
-requests to Durable Objects, 100,000 written rows and 5,000,000 read rows a day. Written rows run out
-first, and from then on actions fail until 00:00 UTC.
+requests to the Worker, as many to Durable Objects, 100,000 written rows and 5,000,000 read rows a
+day. Written rows run out first while people play, and requests while they wait in the lobby. From
+then on, actions fail until 00:00 UTC.
 
 - A move writes one row. Two new guests who open a room and play one match of 60 moves in ten minutes
   write about 140 rows in total, and every further match in that room about 95. If nothing else
   happened, that would be enough for 710 such visits a day.
-- An open page renews its connection about 24 times an hour. Each time costs three rows in a room and
-  two in the lobby, so about 70 and 50 rows an hour.
+- An open page in the lobby asks for the list of rooms about 120 times an hour, and up to 720 times
+  while rooms keep changing. Each time costs one request of either kind. It writes something only
+  about once an hour, to keep the session alive.
+- An open page in a room renews its connection about 24 times an hour. Each time costs three rows, so
+  about 70 an hour.
 - An occupied room checks whether everybody is still there: every five minutes while it waits, and
   about every two minutes during a match. Each check costs one row and one request.
 - So a match costs about 170 rows an hour on top of its moves. One that both players have forgotten

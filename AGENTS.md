@@ -82,7 +82,7 @@ docs: add repository agent workflow
 - An object has a single alarm, and only `AlarmClock` sets it. Handle what is due, then let it schedule the next deadline. Never set an alarm within a transaction, because a rollback takes it along.
 - Reconnection keeps a place in a room for 60 seconds. Changes to disconnect handling must account for late close events, stale deadlines, and successful reconnects.
 - A room in which nobody plays for 30 minutes closes and tells everybody why, and that voids a match which is running. The time starts again with every change of the match and when somebody comes to the table, and with nothing else: not when a player gets ready, writes or renews a connection.
-- Every written row, index entry and alarm counts against a daily quota on the free plan. `worker/budget.test.ts` states what the frequent actions cost.
+- Every request, written row, index entry and alarm counts against a daily quota on the free plan. `worker/budget.test.ts` states what the frequent actions cost.
 
 Stored data outlives a deployment:
 
@@ -95,12 +95,14 @@ Stored data outlives a deployment:
 
 The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines every message for both sides, and `shared/gomoku/fixtures.ts` contains examples of them.
 
-- REST routes are rooted at `/api/v1`. `register`, `verify`, `ticket` and `logout` are POST routes under `/api/v1/gomoku`.
-- The Gomoku WebSocket endpoint is `/ws/gomoku` for the lobby and `/ws/gomoku?roomId=<code>` for a room. The first frame authenticates with a ticket that is valid once.
-- Every request except `authenticate` has a `requestId` and gets exactly one reply: `action_ack`, or `error_message` with the same `requestId`. A request that is sent again after a lost reply must not take effect twice.
+- REST routes are rooted at `/api/v1`. Under `/api/v1/gomoku`, `rooms` is a GET route, and `register`, `verify`, `enter`, `leave`, `ticket` and `logout` are POST routes.
+- A page reaches the lobby over HTTP only: it polls `rooms`, and `enter` and `leave` take its requests. The WebSocket endpoint of the lobby, `/ws/gomoku`, serves open pages of the releases before that, until a later release removes it.
+- The WebSocket endpoint of a room is `/ws/gomoku?roomId=<code>`. The first frame authenticates with a ticket that is valid once. The first ticket comes with the answer to `enter`, every other one from `ticket`.
+- Every request that is to change something in the lobby or a room has a `requestId` and gets exactly one reply: `action_ack`, or `error_message` with the same `requestId`. Over HTTP, the response is the reply. A request that is sent again after a lost reply must not take effect twice.
+- HTTP requests can arrive late and overtake each other. If the answer to one is missing, send it again under its old `requestId`, or ask `verify` where the player is before the next one.
 - Match actions name the `matchId` and the `expectedRevision` they were decided on, so that a late one cannot affect a rematch.
 - JSON field names use the existing camelCase wire format. When changing a field, action, status, route or message type, update the schema, the Worker, the client store and the affected UI in the same change.
-- Raise `PROTOCOL_VERSION` when an open page could not work with the new Worker. `authenticate` and `register` name it, so an outdated page can neither connect nor replace the session of a newer one. Raising it also closes the sockets that a deployment leaves connected. An additional optional field does not need it.
+- Raise `PROTOCOL_VERSION` when an open page could not work with the new Worker. `authenticate`, `register` and `rooms` name it, so an outdated page can neither connect nor see the rooms nor replace the session of a newer one. Raising it also closes the sockets that a deployment leaves connected. An additional optional field does not need it.
 - A reverse proxy may stand in front of the Worker. Take the address of a player from `clientAddress` and compare origins with `isSameOrigin`, both in `worker/index.ts`. They believe `X-Forwarded-For` and `X-Forwarded-Host` only if `X-Origin-Secret` equals `ORIGIN_SECRET`, because anybody can send these headers. The names are those of Vercel, and the logs of Cloudflare hide the value of a header whose name contains `secret`, so keep them.
 - Never put session tokens, tickets, their digests or `ORIGIN_SECRET` in a URL, a log line, an error message or a snapshot. Do not expose membership ids, instance ids or generations to clients.
 - The server's `waiting` status covers the idle, ready and ended stages of the client. Review `src/games/gomoku/client/view.ts` before changing status or winner semantics, and take the players of a match from `matchPlayers`, since seats can change after it.
@@ -110,8 +112,9 @@ The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines ev
 - Keep transport, reconnection, tab ownership and resending in `src/lib/realtime/`, and the state and actions of the game in `src/games/gomoku/client/`. Views read the state with `useGomokuState` and act through `useGomokuClient`.
 - Treat server room state as the source of truth. Optimistic UI must be reversible and must not bypass server validation.
 - Restoring a snapshot after a refresh or a reconnect must not replay sounds, toasts or results.
-- The client replaces every connection after two to three minutes, because some proxies end it after five. It moves over only once the server has accepted the next one, and nobody may notice: no message gets lost or shown twice, no notice appears, and no player looks offline.
-- A page that nobody can see gives its connection up after a while, because a proxy can charge for the time. Never do that to a player who is in a match or ready for it. Whoever is ready but alone takes that back first, so that the room decides whether a match has begun by then.
+- A proxy can charge for the time that a connection is open. So the page has none in the lobby, where nobody has to know everything at once. It polls there, less and less often while nothing changes, and sooner when the player does something.
+- The client replaces every connection to a room after two to three minutes, because some proxies end it after five. It moves over only once the server has accepted the next one, and nobody may notice: no message gets lost or shown twice, no notice appears, and no player looks offline.
+- A page that nobody can see does not poll, and gives its connection to a room up after a while. Never do that to a player who is in a match or ready for it. Whoever is ready but alone takes that back first, so that the room decides whether a match has begun by then.
 - Resolve every URL against the origin of the page.
 - Keep the catalog page independent of game code. A game loads on demand.
 - Take colors from the theme variables in `src/index.css`. They are muted in both themes because players look at the board for a long time. Do not add pure white, pure black, strong saturation or flashing.

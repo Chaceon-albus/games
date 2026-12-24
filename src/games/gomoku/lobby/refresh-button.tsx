@@ -12,8 +12,8 @@ const CONFIRMATION_MS = 2_000
 const LABELS = { ready: '刷新列表', refreshing: '正在刷新', refreshed: '已是最新' }
 
 /**
- * Asks for the list of rooms again. The list is live, so that rarely changes anything on the page.
- * The button itself shows that a click has worked, and so does the next one.
+ * Asks for the list of rooms at once. The page also does so by itself every few seconds, so a click
+ * often changes nothing there. The button itself shows that it has worked, and so does the next one.
  */
 export function RefreshButton() {
   const client = useGomokuClient()

@@ -3,14 +3,36 @@ export interface HttpAnswer {
   body: unknown // undefined when it is not JSON
 }
 
-/**
- * Posts JSON and reads the whole answer. Returns null when no complete answer arrived: no network,
- * too slow, or aborted.
- */
-export async function postJson(
+export interface HttpOptions {
+  fetch: typeof fetch
+  signal: AbortSignal
+  timeoutMs: number
+}
+
+export function getJson(url: string, options: HttpOptions): Promise<HttpAnswer | null> {
+  return requestJson(url, { method: 'GET' }, options)
+}
+
+export function postJson(
   url: string,
   body: unknown,
-  options: { fetch: typeof fetch; signal: AbortSignal; timeoutMs: number }
+  options: HttpOptions
+): Promise<HttpAnswer | null> {
+  const init = body !== undefined && {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  }
+  return requestJson(url, { method: 'POST', ...init }, options)
+}
+
+/**
+ * Reads the whole answer. Returns null when no complete one arrived: no network, too slow, or
+ * aborted.
+ */
+async function requestJson(
+  url: string,
+  init: RequestInit,
+  options: HttpOptions
 ): Promise<HttpAnswer | null> {
   if (options.signal.aborted) return null
   const request = new AbortController()
@@ -19,13 +41,9 @@ export async function postJson(
   options.signal.addEventListener('abort', abort)
   try {
     const response = await options.fetch(url, {
-      method: 'POST',
+      ...init,
       cache: 'no-store',
-      signal: request.signal,
-      ...(body !== undefined && {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      })
+      signal: request.signal
     })
     return { status: response.status, body: parseJson(await response.text()) }
   } catch {

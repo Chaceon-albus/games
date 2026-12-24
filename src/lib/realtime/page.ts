@@ -7,10 +7,15 @@ export interface WatchedPage {
   unwatch(): void
 }
 
-/** Reports every moment at which a connection may have died unnoticed, or may work again. */
+/**
+ * Reports every moment at which a connection may have died unnoticed or may work again, and whether
+ * the page is in use.
+ */
 export function watchPage(handlers: {
   onOffline(): void
   onWake(reason: WakeReason): void
+  /** Somebody is using the page. Comes with every movement of the pointer. */
+  onActivity(): void
   /** The page is closing, or going into the back-forward cache, from where it may return. */
   onHide(): void
 }): WatchedPage {
@@ -37,6 +42,13 @@ export function watchPage(handlers: {
     { signal }
   )
   window.addEventListener('pagehide', () => handlers.onHide(), { signal })
+  for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
+    window.addEventListener(type, () => handlers.onActivity(), {
+      signal,
+      capture: true,
+      passive: true
+    })
+  }
   return {
     hiddenForMs: () => (document.visibilityState === 'hidden' ? Date.now() - hiddenSince : 0),
     unwatch: () => listening.abort()

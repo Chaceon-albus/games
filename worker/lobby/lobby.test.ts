@@ -1000,6 +1000,15 @@ describe('pages of earlier releases, which have a socket in the lobby', () => {
     expect(await countRooms()).toBe(2)
   })
 
+  it('are told that a newer page has taken over, although that one has no socket', async () => {
+    const player = await Player.register('甲')
+    const lobby = await player.enterLobby()
+    const other = await (await Player.register('乙')).enterLobby()
+    await player.rooms()
+    expect(await lobby.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
+    expect(await other.request('list_rooms')).toBe('ok')
+  })
+
   it('get no room if another page has taken over while the request had to wait', async () => {
     captureErrors()
     const { players } = await openRoom(['甲', '乙'])

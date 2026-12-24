@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { backoffDelay } from './backoff'
-import { RealtimeConnection, type RealtimeState, type RetryPace } from './connection'
+import {
+  RealtimeConnection,
+  type Destination,
+  type PollResult,
+  type RealtimeState,
+  type RetryPace
+} from './connection'
 import { FakeSocket } from './fake-socket'
+import type { Reply } from './pending-requests'
 
 const START = new Date('2026-12-22T08:00:00Z').getTime()
 
@@ -12,10 +19,10 @@ function setup({ random = () => 1 }: { random?: () => number } = {}) {
   const received: string[] = []
   const lost = vi.fn<(code: number | null) => RetryPace>(() => 'soon')
   const isNeeded = vi.fn(() => true)
-  const prepare = vi.fn(async (_: AbortSignal) => {
+  const prepare = vi.fn(async (_: AbortSignal): Promise<Destination<string, string, 'REFUSED'>> => {
     return { url: 'wss://games.test/ws', firstFrame: `hello ${prepare.mock.calls.length}` }
   })
-  const connection: RealtimeConnection<string, 'REFUSED'> = new RealtimeConnection(
+  const connection: RealtimeConnection<string, string, 'REFUSED'> = new RealtimeConnection(
     {
       prepare,
       lost,
@@ -39,6 +46,8 @@ function setup({ random = () => 1 }: { random?: () => number } = {}) {
       reconnectMaxMs: 15_000,
       reconnectResetAfterMs: 5_000,
       requestTimeLimitMs: 15_000,
+      pollMinMs: 5_000,
+      pollMaxMs: 30_000,
       renewAfterMs: 200_000,
       replacedCode: 4002,
       maxRepeatableRequests: 8,
@@ -464,7 +473,7 @@ describe('requests', () => {
     const socket = await connect()
     const first = connection.request('a', 'do a')
     const second = connection.request('b', 'do b')
-    expect(socket.sent).toEqual(expect.arrayContaining(['do a', 'do b']))
+    expect(socket.sent).toEqual(expect.arrayContaining(['"do a"', '"do b"']))
     connection.settle('b', { ok: false, code: 'REFUSED' })
     socket.receive('ack a')
     socket.receive('ack a')
@@ -481,7 +490,7 @@ describe('requests', () => {
     await pass(10_500)
     const next = await sync()
     expect(next).not.toBe(socket)
-    expect(next.sent).toContain('do a')
+    expect(next.sent).toContain('"do a"')
     next.receive('ack a')
     expect(await reply).toEqual({ ok: true, ack: 'ack a' })
   })
@@ -499,7 +508,7 @@ describe('requests', () => {
     socket.drop()
     await pass(500)
     const next = await sync()
-    expect(next.sent).toEqual(['hello 2', 'do a', 'ping'])
+    expect(next.sent).toEqual(['hello 2', '"do a"', 'ping'])
     next.receive('ack a')
     expect(await reply).toEqual({ ok: true, ack: 'ack a' })
     next.drop()
@@ -527,7 +536,7 @@ describe('requests', () => {
     freeze(15_000)
     connection.wake('visible')
     const next = await sync()
-    expect(next.sent).not.toContain('do a')
+    expect(next.sent).not.toContain('"do a"')
     expect(await reply).toEqual({ ok: false, code: 'TIMEOUT' })
   })
 
@@ -539,7 +548,7 @@ describe('requests', () => {
     freeze(-3_600_000)
     connection.wake('visible')
     const next = await sync()
-    expect(next.sent).not.toContain('do a')
+    expect(next.sent).not.toContain('"do a"')
     expect(await reply).toEqual({ ok: false, code: 'TIMEOUT' })
   })
 
@@ -550,7 +559,7 @@ describe('requests', () => {
     socket.drop()
     expect(await reply).toEqual({ ok: false, code: 'TIMEOUT' })
     await pass(500)
-    expect((await sync()).sent).not.toContain('do a')
+    expect((await sync()).sent).not.toContain('"do a"')
   })
 
   it('is limited to 8 that the server may have to recognise', async () => {
@@ -558,12 +567,12 @@ describe('requests', () => {
     const socket = await connect()
     for (let i = 1; i <= 8; i++) void connection.request(`id${i}`, `do ${i}`)
     expect(await connection.request('id9', 'do 9')).toEqual({ ok: false, code: 'RATE_LIMITED' })
-    expect(socket.sent).not.toContain('do 9')
+    expect(socket.sent).not.toContain('"do 9"')
     void connection.request('leave', 'do leave', { survivesReconnect: false })
-    expect(socket.sent).toContain('do leave')
+    expect(socket.sent).toContain('"do leave"')
     socket.receive('ack id1')
     void connection.request('id10', 'do 10')
-    expect(socket.sent).toContain('do 10')
+    expect(socket.sent).toContain('"do 10"')
   })
 
   it('settles everything on stop() and on failRequests()', async () => {
@@ -601,8 +610,8 @@ describe('renewal', () => {
     old.drop(4002)
     expect(received.slice(-3)).toEqual(['accepted', 'news', 'late last words'])
     void connection.request('a', 'do a')
-    expect(next.sent).toContain('do a')
-    expect(old.sent).not.toContain('do a')
+    expect(next.sent).toContain('"do a"')
+    expect(old.sent).not.toContain('"do a"')
     await pass(199_000)
     expect(sockets).toHaveLength(2)
     expect(isUnnoticed()).toBe(true)
@@ -628,7 +637,7 @@ describe('renewal', () => {
     expect(isUnnoticed()).toBe(true)
     expect(next.sent).toEqual(['hello 2'])
     next.receive('accepted')
-    expect(next.sent).toEqual(['hello 2', 'do a', 'do b', 'ping'])
+    expect(next.sent).toEqual(['hello 2', '"do a"', '"do b"', 'ping'])
     next.receive('ack a')
     next.receive('ack b')
     expect(await early).toEqual({ ok: true, ack: 'ack a' })
@@ -691,7 +700,7 @@ describe('renewal', () => {
     expect(next.readyState).toBe(WebSocket.CLOSED)
     expect(sockets).toHaveLength(3)
     const third = await sync()
-    expect(third.sent).toContain('do a')
+    expect(third.sent).toContain('"do a"')
     third.receive('ack a')
     expect(await reply).toEqual({ ok: true, ack: 'ack a' })
   })
@@ -713,7 +722,7 @@ describe('renewal', () => {
     next.open()
     next.receive('accepted')
     expect(await leave).toEqual({ ok: false, code: 'TIMEOUT' })
-    expect(next.sent).toEqual(['hello 2', 'do a', 'ping'])
+    expect(next.sent).toEqual(['hello 2', '"do a"', 'ping'])
     next.receive('ack a')
     expect(await move).toEqual({ ok: true, ack: 'ack a' })
   })
@@ -847,5 +856,292 @@ describe('resting', () => {
   it('refuses requests', async () => {
     const { connection } = await rested()
     expect(await connection.request('a', 'do a')).toEqual({ ok: false, code: 'NOT_CONNECTED' })
+  })
+
+  it('begins instead of the next attempt if nobody needs one', async () => {
+    const { connect, isNeeded, prepare, state } = setup()
+    const socket = await connect()
+    socket.drop()
+    isNeeded.mockReturnValue(false)
+    await pass(500)
+    expect(state()).toEqual({ status: 'resting', attempt: 1, retryAt: null })
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('polling', () => {
+  type Answer = Reply<string, 'REFUSED'>
+
+  /** Every poll works and finds nothing new, and every request is answered, unless a test differs. */
+  function setupPolled() {
+    const harness = setup()
+    const { connection, prepare } = harness
+    const pollTimes: number[] = []
+    const poll = vi.fn(async (_: AbortSignal): Promise<PollResult> => {
+      pollTimes.push(Date.now() - START)
+      connection.confirm()
+      return 'unchanged'
+    })
+    const send = vi.fn(
+      async (frame: string, _: AbortSignal, _isRepeated: boolean): Promise<Answer | null> => {
+        return { ok: true, ack: `done: ${frame}` }
+      }
+    )
+    prepare.mockImplementation(async () => ({ poll, send }))
+    const connect = () => {
+      connection.connect()
+      return pass(0)
+    }
+    return { ...harness, poll, send, pollTimes, connect }
+  }
+
+  /** Lets a test decide when and how one call ends. */
+  function hold<T>() {
+    let finish!: (value: T) => void
+    const promise = new Promise<T>(resolve => (finish = resolve))
+    return { finish, answer: () => promise }
+  }
+
+  it('is synced with the first answer and needs no socket', async () => {
+    const { connect, sockets, states } = setupPolled()
+    await connect()
+    expect(states).toEqual([
+      { status: 'connecting', attempt: 0, retryAt: null },
+      { status: 'synced', attempt: 0, retryAt: null }
+    ])
+    await pass(600_000)
+    expect(states).toHaveLength(2)
+    expect(sockets).toHaveLength(0)
+  })
+
+  it('slows down while nothing changes, and starts over with a change', async () => {
+    const { connect, poll, pollTimes } = setupPolled()
+    await connect()
+    await pass(130_000)
+    expect(pollTimes).toEqual([0, 5_000, 12_500, 23_750, 40_625, 65_937, 95_937, 125_937])
+
+    pollTimes.length = 0
+    poll.mockResolvedValueOnce('changed')
+    await pass(25_937)
+    await pass(5_000)
+    expect(pollTimes).toEqual([160_937])
+  })
+
+  it('polls at once on request, and starts over with the pace', async () => {
+    const { connection, connect, poll, pollTimes } = setupPolled()
+    await connect()
+    await pass(30_000)
+    pollTimes.length = 0
+    poll.mockResolvedValueOnce('changed')
+    expect(await connection.refresh()).toBe('changed')
+    expect(await connection.refresh()).toBe('unchanged')
+    await pass(12_500)
+    expect(pollTimes).toEqual([30_000, 35_000, 42_500])
+  })
+
+  it('replaces a poll under way with the one that was asked for', async () => {
+    const { connection, connect, poll } = setupPolled()
+    await connect()
+    const late = hold<PollResult>()
+    poll.mockImplementationOnce(late.answer)
+    const first = connection.refresh()
+    const second = connection.refresh()
+    expect(poll.mock.calls.map(([signal]) => signal.aborted)).toEqual([false, true, false])
+    late.finish('changed')
+    expect(await Promise.all([first, second])).toEqual(['unchanged', 'unchanged'])
+    await pass(4_999)
+    expect(poll).toHaveBeenCalledTimes(3)
+    await pass(1)
+    expect(poll).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not keep somebody waiting who uses the page', async () => {
+    const { connection, connect, pollTimes } = setupPolled()
+    await connect()
+    await pass(25_000)
+    pollTimes.length = 0
+    connection.hurry()
+    await pass(3_749)
+    expect(pollTimes).toEqual([])
+    await pass(1)
+    expect(pollTimes).toEqual([28_750])
+
+    await pass(7_000)
+    connection.hurry()
+    await pass(0)
+    expect(pollTimes).toEqual([28_750, 35_750])
+  })
+
+  it('polls no more often than every 5 s for somebody who never stops', async () => {
+    const { connection, connect, pollTimes } = setupPolled()
+    await connect()
+    for (let step = 1; step <= 210; step++) {
+      await pass(100)
+      connection.hurry()
+    }
+    expect(pollTimes).toEqual([0, 5_000, 10_000, 15_000, 20_000])
+  })
+
+  it('stays synced without a poll while nobody needs one', async () => {
+    const { connection, connect, isNeeded, pollTimes, states } = setupPolled()
+    await connect()
+    isNeeded.mockReturnValue(false)
+    await pass(600_000)
+    expect(pollTimes).toEqual([0])
+    expect(vi.getTimerCount()).toBe(0)
+
+    isNeeded.mockReturnValue(true)
+    connection.wake('visible')
+    await pass(5_000)
+    expect(pollTimes).toEqual([0, 600_000, 605_000])
+    expect(states).toHaveLength(2)
+  })
+
+  it('asks once more before a connection counts as lost', async () => {
+    const { connect, poll, lost, state, states } = setupPolled()
+    await connect()
+    poll.mockResolvedValueOnce('soon')
+    await pass(5_000)
+    expect(poll).toHaveBeenCalledTimes(3)
+    expect(states).toHaveLength(2)
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    poll.mockResolvedValueOnce('soon').mockRejectedValueOnce(new Error('bug'))
+    await pass(7_500)
+    expect(poll).toHaveBeenCalledTimes(5)
+    expect(lost).toHaveBeenCalledExactlyOnceWith(null)
+    expect(state()).toEqual({ status: 'waiting', attempt: 1, retryAt: Date.now() + 500 })
+    await pass(500)
+    expect(state().status).toBe('synced')
+    error.mockRestore()
+  })
+
+  it('goes on with what it has when the server wants fewer polls', async () => {
+    const { connection, connect, poll, pollTimes, states } = setupPolled()
+    await connect()
+    poll.mockResolvedValueOnce('slow')
+    expect(await connection.refresh()).toBe('slow')
+    await pass(30_000)
+    expect(pollTimes).toEqual([0, 30_000])
+    expect(states).toHaveLength(2)
+  })
+
+  it.each([
+    ['soon', 500],
+    ['slow', 15_000]
+  ] as const)('tries again when the first poll fails: %s', async (pace, delay) => {
+    const { connect, poll, state } = setupPolled()
+    poll.mockResolvedValueOnce(pace)
+    await connect()
+    expect(state()).toEqual({ status: 'waiting', attempt: 1, retryAt: START + delay })
+    await pass(delay)
+    expect(state().status).toBe('synced')
+  })
+
+  it('settles a request with the answer to it, and polls at once', async () => {
+    const { connection, connect, send, poll } = setupPolled()
+    await connect()
+    await pass(1_000)
+    const outdated = hold<PollResult>()
+    poll.mockImplementationOnce(outdated.answer)
+    void connection.refresh()
+    expect(await connection.request('a', 'do a')).toEqual({ ok: true, ack: 'done: do a' })
+    expect(send).toHaveBeenCalledExactlyOnceWith('do a', expect.any(AbortSignal), false)
+    await pass(0)
+    expect(poll.mock.calls.map(([signal]) => signal.aborted)).toEqual([false, true, false])
+    outdated.finish('soon')
+    await pass(5_000)
+    expect(poll).toHaveBeenCalledTimes(4)
+  })
+
+  it('repeats a request without an answer as soon as a poll has worked', async () => {
+    const { connection, connect, send, poll, state } = setupPolled()
+    await connect()
+    send.mockResolvedValueOnce(null)
+    const reply = connection.request('a', 'do a')
+    const leave = connection.request('b', 'do b', { survivesReconnect: false })
+    await pass(0)
+    expect(state()).toMatchObject({ status: 'waiting', attempt: 1 })
+    expect(await leave).toEqual({ ok: false, code: 'TIMEOUT' })
+    poll.mockResolvedValueOnce('soon')
+    await pass(500)
+    expect(send).toHaveBeenCalledTimes(2)
+    await pass(1_000)
+    expect(send.mock.calls.map(([frame, _, isRepeated]) => [frame, isRepeated])).toEqual([
+      ['do a', false],
+      ['do b', false],
+      ['do a', true]
+    ])
+    expect(await reply).toEqual({ ok: true, ack: 'done: do a' })
+  })
+
+  it('ignores whatever comes too late', async () => {
+    const { connection, connect, poll, send, state } = setupPolled()
+    await connect()
+    const latePoll = hold<PollResult>()
+    const lateReply = hold<Answer | null>()
+    poll.mockImplementationOnce(latePoll.answer)
+    send.mockImplementationOnce(lateReply.answer)
+    const refresh = connection.refresh()
+    const reply = connection.request('a', 'do a')
+    connection.wake('online')
+    expect(await refresh).toBe('soon')
+    expect(poll.mock.calls[1][0].aborted).toBe(true)
+    expect(send.mock.calls[0][1].aborted).toBe(true)
+    latePoll.finish('soon')
+    lateReply.finish(null)
+    await pass(0)
+    expect(await reply).toEqual({ ok: true, ack: 'done: do a' })
+    expect(state()).toEqual({ status: 'synced', attempt: 0, retryAt: null })
+    // One for each attempt, the one that was too late, and one after the reply
+    expect(poll).toHaveBeenCalledTimes(4)
+  })
+
+  it('replaces a first poll that froze with the page, and leaves a fresh one alone', async () => {
+    const { connection, prepare, poll, send, state } = setupPolled()
+    poll.mockImplementation(hold<PollResult>().answer)
+    const preparation = hold<{ poll: typeof poll; send: typeof send }>()
+    prepare.mockImplementationOnce(preparation.answer)
+    connection.connect()
+    await pass(9_000)
+    preparation.finish({ poll, send })
+    await pass(1_000)
+    connection.wake('visible')
+    await pass(0)
+    expect(poll).toHaveBeenCalledTimes(1)
+    freeze(9_000)
+    connection.wake('visible')
+    await pass(0)
+    expect(poll).toHaveBeenCalledTimes(2)
+    expect(state().status).toBe('connecting')
+  })
+
+  it('ends when the next destination has a socket', async () => {
+    const { connection, connect, prepare, poll, sync } = setupPolled()
+    await connect()
+    prepare.mockResolvedValueOnce({ url: 'wss://games.test/ws', firstFrame: 'hello' })
+    connection.connect()
+    const socket = await sync()
+    connection.hurry()
+    expect(await connection.refresh()).toBe('soon')
+    await pass(60_000)
+    expect(poll).toHaveBeenCalledOnce()
+    expect(socket.isOpen).toBe(true)
+  })
+
+  it('leaves nothing behind after stop()', async () => {
+    const { connection, connect, poll, send } = setupPolled()
+    await connect()
+    poll.mockImplementationOnce(hold<PollResult>().answer)
+    send.mockImplementationOnce(hold<Answer | null>().answer)
+    const refresh = connection.refresh()
+    const reply = connection.request('a', 'do a')
+    connection.stop('REFUSED')
+    expect(await refresh).toBe('soon')
+    expect(await reply).toEqual({ ok: false, code: 'REFUSED' })
+    expect(poll.mock.calls[1][0].aborted).toBe(true)
+    expect(send.mock.calls[0][1].aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

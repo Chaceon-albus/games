@@ -14,8 +14,8 @@ export type Phase = 'starting' | 'signed-out' | 'lobby' | 'room'
 
 export type ConnectionStatus =
   | 'idle' // signed out or disposed
-  | 'connecting' // ticket, socket, authentication or first snapshot under way
-  | 'synced' // live, actions allowed
+  | 'connecting' // on the way to the first list of the lobby or the first snapshot of the room
+  | 'synced' // up to date, actions allowed
   | 'waiting' // dropped, next attempt at retryAt
   | 'resting' // given up in the background, goes on as soon as the page is on screen
   | 'replaced' // another page took over, stopped until resume()

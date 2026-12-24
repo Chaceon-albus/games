@@ -4,8 +4,8 @@ export type LocalFailure = 'TIMEOUT' | 'NOT_CONNECTED' | 'RATE_LIMITED'
 export type Reply<Ack, Code extends string> =
   { ok: true; ack: Ack } | { ok: false; code: Code | LocalFailure }
 
-interface PendingRequest<Ack, Code extends string> {
-  frame: string
+interface PendingRequest<Frame, Ack, Code extends string> {
+  frame: Frame
   createdAt: number
   survivesReconnect: boolean
   timer: ReturnType<typeof setTimeout>
@@ -13,9 +13,9 @@ interface PendingRequest<Ack, Code extends string> {
 }
 
 /** The requests that wait for their reply. Every one of them settles within the time limit. */
-export class PendingRequests<Ack, Code extends string> {
+export class PendingRequests<Frame, Ack, Code extends string> {
   readonly #timeLimitMs: number
-  readonly #requests = new Map<string, PendingRequest<Ack, Code>>()
+  readonly #requests = new Map<string, PendingRequest<Frame, Ack, Code>>()
 
   constructor(timeLimitMs: number) {
     this.#timeLimitMs = timeLimitMs
@@ -26,7 +26,7 @@ export class PendingRequests<Ack, Code extends string> {
     return [...this.#requests.values()].filter(request => request.survivesReconnect).length
   }
 
-  add(id: string, frame: string, survivesReconnect: boolean): Promise<Reply<Ack, Code>> {
+  add(id: string, frame: Frame, survivesReconnect: boolean): Promise<Reply<Ack, Code>> {
     return new Promise(resolve => {
       const timer = setTimeout(
         () => this.settle(id, { ok: false, code: 'TIMEOUT' }),
@@ -57,11 +57,11 @@ export class PendingRequests<Ack, Code extends string> {
    * one it has already carried out. Goes by the clock, because the timer of a frozen page is late. A
    * negative age means that the clock was set back, and then the true age is unknown.
    */
-  resend(send: (frame: string) => void): void {
+  resend(send: (frame: Frame, id: string) => void): void {
     const now = Date.now()
     for (const [id, request] of this.#requests) {
       const age = now - request.createdAt
-      if (age >= 0 && age < this.#timeLimitMs) send(request.frame)
+      if (age >= 0 && age < this.#timeLimitMs) send(request.frame, id)
       else this.settle(id, { ok: false, code: 'TIMEOUT' })
     }
   }

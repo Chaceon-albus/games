@@ -155,6 +155,8 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
     return this.perform('Listing the rooms', async () => {
       const player = this.store.useSession(await digestCredential(token), Date.now())
       if (!player) return refuse('INVALID_SESSION', 'No valid session')
+      // A page of an earlier release stops only if it is told that another one has taken over.
+      this.closeSockets(player.playerId, CLOSE.SESSION_REPLACED)
       return { ok: true, playerId: player.playerId, rooms: this.rooms }
     })
   }
