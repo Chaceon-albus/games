@@ -126,7 +126,7 @@ The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines ev
 - Keep `--force` in the deploy scripts. Without it, a build stops when the Worker was last changed through the API, or when its settings in the dashboard differ from this repository. With it, a release replaces variables and bindings that were changed there, so change them in `cloudflare.config.ts` only. Secrets stay as they are.
 - Keep the repository independent of any Cloudflare account. Account and zone ids, `workers.dev` addresses, domains and routes are settings in the Cloudflare dashboard, and so are the branches and commands of Workers Builds. The README lists the settings, never their account-specific values.
 - Workers Builds calls the scripts `typecheck`, `test`, `deploy:preview` and `deploy:production` by name. Renaming one breaks the releases until the settings in the dashboard have changed as well.
-- A push to `preview` or `main` deploys to that environment. Never push there, deploy, roll back or delete a Worker unless the user explicitly requests it.
+- A push to `main`, or to `preview` where the optional preview is set up, deploys to that environment. Never push there, deploy, roll back or delete a Worker unless the user explicitly requests it.
 
 ## Common Commands
 

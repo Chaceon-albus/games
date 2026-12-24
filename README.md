@@ -79,7 +79,9 @@ two branches, runs the tests and deploys what passes them: `preview` to the prev
 production. This repository names no Cloudflare account, address or domain. Those are settings in
 the Cloudflare dashboard, and [Set up an account](#set-up-an-account) lists them.
 
-Every release goes to the preview first:
+The preview is a second Worker, where you can try a release before the players get it. It is
+optional: without it, leave out its steps below, and a push to `main` is a release that they get at
+once. With it, every release goes there first:
 
 ```sh
 pnpm check
@@ -115,7 +117,8 @@ matches continue. After an incompatible change of the socket messages, raise `PR
 ### Set up an account
 
 A Worker has to exist before it can follow a branch, so each of the two is deployed by hand once. To
-replace the previous application, work through [First release](#first-release) along the way.
+replace the previous application, start with [First release](#first-release) instead. It says when
+to take which of these steps.
 
 1. Sign in to Cloudflare:
 
@@ -207,10 +210,13 @@ Cloudflare refuses requests that pass through it twice.
 
 ### First release
 
-There is no earlier version to roll back to yet, so the previous application is the way back. Keep it
-until the new one has proved itself.
+The previous application keeps running until the new one has proved itself, and it is the way back.
+The switch happens in the reverse proxy that your domain points to, in front of `docker-compose.yml`
+and not in it. A preview is not needed for this, because production has no players before.
 
-1. Rehearse on the preview what can go wrong:
+1. Sign in and deploy production, as in steps 1 and 2 under [Set up an account](#set-up-an-account).
+   Leave out the preview, and do not touch your domain. Then rehearse at the `workers.dev` address
+   what can go wrong:
    - A player who closes the page and opens it again within a minute is back in the match. When the
      opponent has seen them offline for a minute, the seat is free. If only their network fails,
      the room can take a few minutes to notice, and the minute starts then.
@@ -221,38 +227,28 @@ until the new one has proved itself.
      reports refused connections, because Cloudflare counts only roughly, and reload. The page says
      that it has lost the connection, and shows the rooms by itself within a minute or two. In a
      room, this could last longer than a seat is kept.
-   - A match goes on after another `pnpm deploy:preview`, and after [rolling back](#roll-back)
-     `crystal-games-preview` to the version before.
-   - `pnpm exec cf observability tail --worker crystal-games-preview` shows no cookie and no
-     ticket.
+   - A match goes on after another `pnpm deploy:production`, and after [rolling back](#roll-back) to
+     the version before.
+   - `pnpm exec cf observability tail --worker crystal-games` shows no cookie and no ticket.
    - The usage of both Durable Object classes in the Cloudflare dashboard, once after a match and
      once after an hour in an open room, fits the numbers under [Free plan](#free-plan).
-2. Release without your domain, and check the `workers.dev` address of the production Worker. Then
-   connect both Workers to the repository, push the same new commit to `preview` and to `main`, and
-   see both builds succeed. An empty one will do: `git commit --allow-empty`.
-3. Announce the switch for a quiet hour. The previous server cannot refuse new matches, and none of
-   its rooms and guests can be moved. Ask the players to finish their match before they reload the
-   page, because after the switch they cannot return to it.
-4. Write down the DNS record of your domain. If it is a `CNAME`, delete it, because Cloudflare does
-   not accept a custom domain next to one. Then add the domain to the production Worker in the
-   dashboard, and check again.
-5. Connections that are open stay with the previous server. Its pages cannot talk to the new
-   application: players reload them and choose a nickname again. Stop the server when no match is
-   running there any more. You still reach its room list at the address of that server, but the
-   list does not change by itself when a match starts. Right before you stop the server, press
-   **刷新列表** and wait for the short message **刷新成功**. No room may then say **对局中**. If the
-   message does not appear, the list is an old one: reload the page and try again.
+2. Connect the Worker to the repository as in step 4 there, push a new commit to `main` and see the
+   build succeed. An empty one will do: `git commit --allow-empty`. This can also wait until after
+   the switch.
+3. Set `ORIGIN_SECRET` and prepare the new configuration of the proxy, see
+   [Behind a reverse proxy](#behind-a-reverse-proxy). Keep the old one. Try the new one under a
+   second host name first, such as `new.example.com`, because the Worker accepts every host that
+   the proxy names.
+4. Announce the switch for a quiet hour. The previous server cannot refuse new matches, and none of
+   its rooms and guests can be moved. Ask the players to finish their match, because the switch ends
+   those that are still running.
+5. Load the new configuration, and try the game at your domain. Pages that are still open cannot
+   talk to the new application: players reload them and choose a nickname again. If all is well,
+   write down the `version_id`, as after every release.
 
-If something is wrong, go back in this order:
-
-1. Start the previous application again, if you have stopped it, and check it at the address of its
-   server.
-2. Announce the switch, and let running matches end if they still work. They cannot be moved back
-   either.
-3. Remove the domain from the Worker in the Cloudflare dashboard, under **Settings > Domains &
-   Routes**, and restore the DNS record. Players reload the page and choose a nickname again.
-
-Do not delete the Worker. Its rooms and sessions stay stored with it.
+If something is wrong, load the old configuration again, and ask the players to reload the page.
+Matches cannot be moved back either. Keep the previous server running until you no longer need this
+way, and do not delete the Worker: its rooms and sessions stay stored with it.
 
 ### Roll back
 
