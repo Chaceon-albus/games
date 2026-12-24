@@ -24,7 +24,12 @@ export const clientFrames: { [A in ClientAction]: Extract<ClientFrame, { action:
     requestId: REQUEST_ID,
     data: {
       name: '小明的房间',
-      config: { autoJoinSpectator: false, disableChat: false, colorMode: 'alternating' }
+      config: {
+        autoJoinSpectator: false,
+        disableChat: false,
+        slowChat: false,
+        colorMode: 'alternating'
+      }
     }
   },
   join_room: { action: 'join_room', requestId: REQUEST_ID, data: { roomId: '012345' } },
@@ -71,7 +76,12 @@ export const roomState: RoomStateView = {
   host: { id: HOST_ID, name: '小明', avatar: '', isReady: true, isOffline: false },
   opponent: { id: OPPONENT_ID, name: '小明', avatar: '', isReady: true, isOffline: true },
   spectators: [{ id: SPECTATOR_ID, name: '小红', avatar: '', isReady: false, isOffline: false }],
-  config: { autoJoinSpectator: true, disableChat: false, colorMode: 'alternating' },
+  config: {
+    autoJoinSpectator: true,
+    disableChat: false,
+    slowChat: false,
+    colorMode: 'alternating'
+  },
   history: [
     { row: 7, col: 7, player: 'black' },
     { row: 7, col: 8, player: 'white' }

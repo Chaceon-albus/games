@@ -304,12 +304,9 @@ export function configure(
   if (state.host?.playerId !== playerId) {
     return refuse('PERMISSION_DENIED', 'Only the host can change the room settings')
   }
+  const names = Object.keys(changes) as (keyof RoomConfig)[]
+  if (names.every(name => changes[name] === state.config[name])) return change(state, [])
   const config: RoomConfig = { ...state.config, ...changes }
-  const isSame =
-    config.autoJoinSpectator === state.config.autoJoinSpectator &&
-    config.disableChat === state.config.disableChat &&
-    config.colorMode === state.config.colorMode
-  if (isSame) return change(state, [])
   // Switching automatic promotion on applies to a seat that is open already.
   return fillSeats({ ...state, config })
 }

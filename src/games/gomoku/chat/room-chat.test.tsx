@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   chatMessage,
   inRoom,
@@ -298,6 +298,46 @@ describe('chat beside the board', () => {
     await user.type(field(), '   {Enter}')
     expect(send()).toHaveAttribute('aria-disabled', 'true')
     expect(client.calls).toEqual([])
+  })
+
+  describe('after too many messages', () => {
+    /** As after so many of them at this moment */
+    const after = (count: number) => ({ chatBusyUntil: Date.now() + count * 3_000 })
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }))
+
+    it('counts down until the next one can go, and keeps its text', async () => {
+      const { client, user, update } = renderWide(room)
+      update(after(4))
+      expect(send()).toBeInTheDocument()
+      update(after(5))
+      const waiting = screen.getByRole('button', { name: '发送（3 秒后）' })
+      expect(waiting).toHaveTextContent('3s')
+      expect(screen.getByText('稍等几秒才能发送下一条消息')).toHaveAttribute('role', 'status')
+
+      await user.type(field(), '再来{Enter}')
+      await user.click(waiting)
+      expect(client.calls).toEqual([])
+      expect(field()).toHaveValue('再来')
+
+      await pass(3_000)
+      expect(screen.queryByText('稍等几秒才能发送下一条消息')).not.toBeInTheDocument()
+      await user.click(send())
+      expect(client.calls).toEqual([['sendChat', '再来']])
+    })
+
+    it('goes by the pace that the host has set', () => {
+      const { update, updateRoom } = renderWide(room)
+      expect(field()).toHaveAttribute('placeholder', '说点什么')
+      update({ chatBusyUntil: Date.now() + 10_000 })
+      expect(send()).toBeInTheDocument()
+      updateRoom({ config: { ...room.config, slowChat: true } })
+      expect(field()).toHaveAttribute('placeholder', '慢速聊天，每 10 秒一条')
+      expect(screen.getByRole('button', { name: '发送（10 秒后）' })).toBeInTheDocument()
+
+      updateRoom({ config: { ...room.config, slowChat: true, disableChat: true } })
+      expect(screen.queryByText('稍等几秒才能发送下一条消息')).not.toBeInTheDocument()
+    })
   })
 
   it('keeps the text when it could not be sent', async () => {

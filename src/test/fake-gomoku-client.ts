@@ -100,7 +100,8 @@ const SIGNED_OUT: GomokuState = {
   chat: [],
   pendingMove: null,
   pendingActions: new Set<ClientAction>(),
-  retractReadyAt: null
+  retractReadyAt: null,
+  chatBusyUntil: null
 }
 
 export function player(name: string, changes: Partial<PlayerView> = {}): PlayerView {

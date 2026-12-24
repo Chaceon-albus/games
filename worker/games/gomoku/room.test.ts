@@ -1,10 +1,13 @@
 import {
-  CHAT_INTERVAL_MS,
+  CHAT_PACE,
+  COMPLETED_REQUESTS_KEPT,
   DISCONNECT_GRACE_MS,
   PEER_RETRY_DELAY_MS,
+  READY_PACE,
   RESERVATION_TTL_MS,
   RETRACT_COOLDOWN_MS,
   ROOM_ACTION_INTERVAL_MS,
+  SLOW_CHAT_PACE,
   SOCKET_SILENCE_TIMEOUT_MS,
   WAITING_AUDIT_INTERVAL_MS
 } from '@shared/gomoku/limits'
@@ -403,18 +406,73 @@ describe('chat', () => {
     expect(await opponent!.request('send_chat', { text: '喂' })).toBe('CHAT_DISABLED')
   })
 
-  it('is limited to one message per second, not counting a resend', async () => {
+  it('takes a few messages at once and then one per interval, not counting a resend', async () => {
     const { sockets } = await openRoom(['甲', '乙'])
     const [host, opponent] = sockets
+    const say = (text: string, requestId?: string) =>
+      host!.request('send_chat', { text }, requestId)
     const requestId = newRequestId()
-    expect(await host!.request('send_chat', { text: '一' }, requestId)).toBe('ok')
-    expect(await host!.request('send_chat', { text: '二' })).toBe('RATE_LIMITED')
-    expect(await host!.request('send_chat', { text: '一' }, requestId)).toBe('ok')
-    advance(CHAT_INTERVAL_MS)
-    expect(await host!.request('send_chat', { text: '三' })).toBe('ok')
-    const texts = () => opponent!.messages.filter(message => !message.isSystem)
-    await opponent!.until('the last message', () => texts().at(-1)?.text === '三')
-    expect(texts().map(message => message.text)).toEqual(['一', '三'])
+    expect(await say('0', requestId)).toBe('ok')
+    expect(await say('0', requestId)).toBe('ok')
+    for (let n = 1; n < CHAT_PACE.burst; n++) expect(await say(`${n}`)).toBe('ok')
+    expect(await say('太多')).toBe('RATE_LIMITED')
+    // Everybody has a count of their own.
+    expect(await opponent!.request('send_chat', { text: '慢点' })).toBe('ok')
+    advance(CHAT_PACE.intervalMs)
+    expect(await say('最后')).toBe('ok')
+    expect(await say('太多')).toBe('RATE_LIMITED')
+
+    const texts = () =>
+      opponent!.messages.filter(message => !message.isSystem).map(message => message.text)
+    await opponent!.until('the last message', () => texts().at(-1) === '最后')
+    const burst = Array.from({ length: CHAT_PACE.burst }, (_, n) => `${n}`)
+    expect(texts()).toEqual([...burst, '慢点', '最后'])
+  })
+
+  it('goes on slowly for everybody as long as the host wants it to', async () => {
+    const { sockets } = await openRoom(['甲', '乙'])
+    const [host, opponent] = sockets
+    expect(await host!.request('configure_room', { config: { slowChat: true } })).toBe('ok')
+    await opponent!.untilState('the slow chat', state => state.config.slowChat === true)
+    for (const socket of sockets) {
+      expect(await socket.request('send_chat', { text: '一' })).toBe('ok')
+      expect(await socket.request('send_chat', { text: '二' })).toBe('RATE_LIMITED')
+    }
+    advance(SLOW_CHAT_PACE.intervalMs - 1)
+    expect(await opponent!.request('send_chat', { text: '二' })).toBe('RATE_LIMITED')
+    advance(1)
+    expect(await opponent!.request('send_chat', { text: '二' })).toBe('ok')
+
+    expect(await host!.request('configure_room', { config: { slowChat: false } })).toBe('ok')
+    expect(await opponent!.request('send_chat', { text: '三' })).toBe('ok')
+  })
+
+  it('announces only so many changes of readiness', async () => {
+    const { sockets } = await openRoom(['甲', '乙'])
+    const [host, opponent] = sockets
+    let isReady = false
+    const lastId = newRequestId()
+    const change = (requestId = newRequestId()) =>
+      host!.request('toggle_ready', { ready: !isReady }, requestId)
+    for (let n = 1; n <= READY_PACE.burst; n++) {
+      expect(await change(n === READY_PACE.burst ? lastId : undefined)).toBe('ok')
+      isReady = !isReady
+    }
+    expect(await change()).toBe('RATE_LIMITED')
+
+    // Another change cannot pass for the last one, once the room has forgotten that one.
+    for (let n = 0; n < COMPLETED_REQUESTS_KEPT; n++) {
+      expect(await host!.request('configure_room', { config: { disableChat: true } })).toBe('ok')
+    }
+    expect(await change(lastId)).toBe('RATE_LIMITED')
+    expect(host!.state.host!.isReady).toBe(isReady)
+
+    advance(READY_PACE.intervalMs)
+    expect(await change()).toBe('ok')
+    // A reply arrives after everything that was sent before it.
+    expect(await opponent!.request('send_chat', { text: '好' })).toBe('CHAT_DISABLED')
+    const announcements = opponent!.systemTexts.filter(text => text.endsWith('准备'))
+    expect(announcements).toHaveLength(READY_PACE.burst + 1)
   })
 
   it('that was refused at first reaches everyone when it is sent again', async () => {
@@ -425,6 +483,21 @@ describe('chat', () => {
     expect(await host!.request('configure_room', { config: { disableChat: false } })).toBe('ok')
     expect(await host!.request('send_chat', { text: '喂' }, requestId)).toBe('ok')
     await opponent!.until('the message', () => opponent!.messages.some(({ text }) => text === '喂'))
+  })
+
+  it('that has arrived is confirmed even if chat has been switched off since', async () => {
+    const { sockets } = await openRoom(['甲', '乙'])
+    const [host, opponent] = sockets
+    const requestId = newRequestId()
+    const say = (id?: string) => opponent!.request('send_chat', { text: '喂' }, id)
+    expect(await say(requestId)).toBe('ok')
+    expect(await host!.request('configure_room', { config: { disableChat: true } })).toBe('ok')
+    expect(await say(requestId)).toBe('ok')
+    expect(await say()).toBe('CHAT_DISABLED')
+    // This reply arrives after everything that was sent before it.
+    expect(await host!.request('configure_room', { config: { disableChat: false } })).toBe('ok')
+    const count = (socket: TestSocket) => socket.messages.filter(({ isSystem }) => !isSystem).length
+    expect([count(host!), count(opponent!)]).toEqual([1, 2])
   })
 })
 

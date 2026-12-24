@@ -537,7 +537,21 @@ describe('settings', () => {
     const changed = apply(configure(running, 'host', { disableChat: true }))
     expect(changed.config).toEqual({ ...DEFAULT_ROOM_CONFIG, disableChat: true })
     expect(changed.match).toBe(running.match)
-    expect(apply(configure(changed, 'host', { disableChat: true }))).toBe(changed)
+  })
+
+  it.each<Partial<RoomConfig>>([
+    { autoJoinSpectator: true },
+    { disableChat: true },
+    { slowChat: true },
+    { colorMode: 'random' },
+    // One of the two is the same as before.
+    { disableChat: false, slowChat: true }
+  ])('can change to %o', changes => {
+    const room = roomOf(['host'])
+    const changed = apply(configure(room, 'host', changes))
+    expect(changed.config).toEqual({ ...DEFAULT_ROOM_CONFIG, ...changes })
+    expect(apply(configure(changed, 'host', changes))).toBe(changed)
+    expect(apply(configure(changed, 'host', { ...changed.config }))).toBe(changed)
   })
 
   it('decide who may chat', () => {

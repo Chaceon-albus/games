@@ -1,25 +1,43 @@
-import { CHAT_MAX_LENGTH } from '@shared/gomoku/limits'
+import { CHAT_MAX_LENGTH, SLOW_CHAT_PACE } from '@shared/gomoku/limits'
+import { chatPace, nextAllowedAt } from '@shared/gomoku/pace'
 import { SendHorizontal } from 'lucide-react'
 import { useEffect, useId, type SubmitEvent } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
 import { cn } from '@/lib/utils'
 import { useGomokuClient, useGomokuState } from '../client/react'
+import type { GomokuState } from '../client/types'
 import { reportFailure } from '../errors'
+import { useCountdown } from '../room/use-countdown'
 import { useIsBlocked } from '../use-can-act'
 import type { Draft } from './use-draft'
 
 /** From here on the player sees how much room is left. */
 const COUNT_FROM = CHAT_MAX_LENGTH * 0.8
 
+function describeField({ room }: GomokuState): string {
+  if (room?.config.disableChat) return '房间已禁用聊天'
+  if (room?.self.role === 'spectator') return '观棋不语真君子'
+  if (room?.config.slowChat) return `慢速聊天，每 ${SLOW_CHAT_PACE.intervalMs / 1_000} 秒一条`
+  return '说点什么'
+}
+
+/** When the server will take the next message of this player. */
+function chatReadyAt({ room, chatBusyUntil }: GomokuState): number | null {
+  return room && chatBusyUntil && nextAllowedAt(chatBusyUntil, chatPace(room.config))
+}
+
 export function ChatComposer({ draft }: { draft: Draft }) {
   const { text, setText, setUnsent, setIsComposing } = draft
   const client = useGomokuClient()
   const isMuted = useGomokuState(state => state.room?.config.disableChat ?? false)
   const isSpectator = useGomokuState(state => state.room?.self.role === 'spectator')
+  const placeholder = useGomokuState(describeField)
+  const cooldown = useCountdown(useGomokuState(chatReadyAt))
   const isBlocked = useIsBlocked('send_chat')
   const countId = useId()
 
   const isClosed = isMuted || isSpectator
+  const isWaiting = !isClosed && cooldown > 0
   const message = isClosed ? '' : text.trim()
   // Characters rather than UTF-16 units, as in the schema of the protocol
   const length = Array.from(message).length
@@ -41,7 +59,7 @@ export function ChatComposer({ draft }: { draft: Draft }) {
   return (
     <form className="@container mx-3 mb-3" onSubmit={handleSubmit}>
       <p role="status" className="sr-only">
-        {isTooLong && `消息最多 ${CHAT_MAX_LENGTH} 个字`}
+        {isTooLong ? `消息最多 ${CHAT_MAX_LENGTH} 个字` : isWaiting && '稍等几秒才能发送下一条消息'}
       </p>
       {/* The frame shows the focus of the field in it. */}
       <div
@@ -55,7 +73,7 @@ export function ChatComposer({ draft }: { draft: Draft }) {
           aria-describedby={length >= COUNT_FROM ? countId : undefined}
           aria-invalid={isTooLong || undefined}
           className="h-9 min-w-0 grow basis-0 bg-transparent px-2.5 text-sm outline-none placeholder:text-muted-foreground pointer-coarse:h-10 pointer-coarse:text-base"
-          placeholder={isMuted ? '房间已禁用聊天' : isSpectator ? '观棋不语真君子' : '说点什么'}
+          placeholder={placeholder}
           disabled={isClosed}
           autoComplete="off"
           enterKeyHint="send"
@@ -79,11 +97,14 @@ export function ChatComposer({ draft }: { draft: Draft }) {
         {!isClosed && (
           <IconButton
             type="submit"
-            label="发送"
-            className="size-9 pointer-coarse:size-10"
-            blocked={isBlocked || !message || isTooLong}
+            label={isWaiting ? `发送（${cooldown} 秒后）` : '发送'}
+            className={cn(
+              'size-9 pointer-coarse:size-10',
+              isWaiting && 'text-xs text-muted-foreground tabular-nums aria-disabled:opacity-100'
+            )}
+            blocked={isBlocked || isWaiting || !message || isTooLong}
           >
-            <SendHorizontal />
+            {isWaiting ? `${cooldown}s` : <SendHorizontal />}
           </IconButton>
         )}
       </div>

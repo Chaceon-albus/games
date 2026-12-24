@@ -47,6 +47,8 @@ export type Move = z.infer<typeof moveSchema>
 export const roomConfigSchema = z.object({
   autoJoinSpectator: z.boolean(),
   disableChat: z.boolean(),
+  // Missing in rooms and pages from before there was this setting
+  slowChat: z.optional(z.boolean()),
   colorMode: z.enum(['alternating', 'random'])
 })
 export type RoomConfig = z.infer<typeof roomConfigSchema>
@@ -54,6 +56,7 @@ export type RoomConfig = z.infer<typeof roomConfigSchema>
 export const DEFAULT_ROOM_CONFIG: Readonly<RoomConfig> = {
   autoJoinSpectator: false,
   disableChat: false,
+  slowChat: false,
   colorMode: 'alternating'
 }
 

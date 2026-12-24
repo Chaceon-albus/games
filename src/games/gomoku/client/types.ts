@@ -37,6 +37,7 @@ export interface GomokuState {
   pendingMove: Coord | null // optimistic stone, not yet confirmed
   pendingActions: ReadonlySet<ClientAction>
   retractReadyAt: number | null // epoch ms, end of the local retract cooldown
+  chatBusyUntil: number | null // epoch ms, see shared/gomoku/pace.ts
 }
 
 // CANCELLED: leaveRoom() has called off this createRoom() or joinRoom(), nothing went wrong.

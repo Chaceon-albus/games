@@ -52,8 +52,18 @@ export const PEER_RETRY_DELAY_MS = 30 * SECOND
 export const FRAME_BUCKET_CAPACITY = 20
 export const FRAME_BUCKET_REFILL_PER_SECOND = 10
 export const ROOM_ACTION_INTERVAL_MS = SECOND
-export const CHAT_INTERVAL_MS = SECOND
 export const MAX_CONSECUTIVE_REJECTIONS = 40
+
+/** So many at once, and then one per interval */
+export interface Pace {
+  readonly burst: number
+  readonly intervalMs: number
+}
+export const CHAT_PACE: Pace = { burst: 5, intervalMs: 3 * SECOND }
+// Not longer, because a room hibernates after about as much silence and forgets who wrote last.
+export const SLOW_CHAT_PACE: Pace = { burst: 1, intervalMs: 10 * SECOND }
+// The chat announces every change of mind, even while nobody may write.
+export const READY_PACE: Pace = { burst: 5, intervalMs: 2 * SECOND }
 
 // Completed requests kept for replays: per member in a room, per player and action in the lobby
 export const COMPLETED_REQUESTS_KEPT = 8

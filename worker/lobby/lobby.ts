@@ -267,9 +267,10 @@ export class GomokuLobby extends SocketObject<Connection, LobbyClientFrame> {
     }
     const completed = this.store.findCompleted(playerId, frame)
     if (completed) return { ok: true, roomId: completed.roomId ?? undefined }
-    if (this.limiter.checkAction(playerId, frame, now) === 'refused') {
-      return refuse('RATE_LIMITED', 'Too soon after the last such action')
-    }
+    // A request that is sent again must not be refused for coming too soon.
+    const isAllowed =
+      this.limiter.wasAllowedLast(playerId, frame) || this.limiter.allowAction(playerId, frame, now)
+    if (!isAllowed) return refuse('RATE_LIMITED', 'Too soon after the last such action')
     switch (frame.action) {
       case 'list_rooms':
         send(ws, this.roomList)

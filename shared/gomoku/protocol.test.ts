@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { clientFrames, roomState, serverFrames } from './fixtures'
 import {
   authenticateFrameSchema,
+  DEFAULT_ROOM_CONFIG,
   lobbyClientFrameSchema,
   PROTOCOL_VERSION,
   registerRequestSchema,
   requestEnvelopeSchema,
   roomClientFrameSchema,
+  roomConfigSchema,
   roomStateViewSchema,
   serverFrameSchema,
   ticketRequestSchema,
@@ -112,6 +114,11 @@ describe('client frames', () => {
     const frame = { ...authenticate, data: { ...authenticate.data, ticket: 'too-short' } }
     expect(authenticateFrameSchema.safeParse(frame).success).toBe(false)
   })
+})
+
+it('knows the settings of rooms and pages from before there was a slow chat', () => {
+  const { slowChat: _, ...settings } = DEFAULT_ROOM_CONFIG
+  expect(roomConfigSchema.parse(settings)).toEqual(settings)
 })
 
 describe('request envelope', () => {

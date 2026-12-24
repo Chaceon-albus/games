@@ -67,10 +67,10 @@ or Firefox, or use a second browser profile.
 | Production  | `crystal-games`         | Pushes to the branch `main`              |
 
 There are no secrets to set, except [behind a reverse proxy](#behind-a-reverse-proxy). Room sizes,
-timeouts and text lengths are in `shared/gomoku/limits.ts`. Preview and production allow each IP
-address about 60 API calls and 30 socket connections a minute. Raise these limits in
-`cloudflare.config.ts` if many players share one address, for example at a school. Their `namespace`
-must not be used by another Worker in the same Cloudflare account.
+timeouts, text lengths and the pace of the chat are in `shared/gomoku/limits.ts`. Preview and
+production allow each IP address about 60 API calls and 30 socket connections a minute. Raise these
+limits in `cloudflare.config.ts` if many players share one address, for example at a school. Their
+`namespace` must not be used by another Worker in the same Cloudflare account.
 
 ## Deploy
 

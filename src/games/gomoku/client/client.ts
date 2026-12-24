@@ -9,6 +9,7 @@ import {
   REQUEST_RESEND_WINDOW_MS,
   RETRACT_COOLDOWN_MS
 } from '@shared/gomoku/limits'
+import { chatPace, extendBusy } from '@shared/gomoku/pace'
 import {
   CLOSE,
   DEFAULT_ROOM_CONFIG,
@@ -112,7 +113,8 @@ const OUTSIDE_ROOM = {
   room: null,
   chat: [],
   pendingMove: null,
-  retractReadyAt: null
+  retractReadyAt: null,
+  chatBusyUntil: null
 } satisfies Partial<GomokuState>
 
 const INITIAL_STATE: GomokuState = {
@@ -553,8 +555,22 @@ class Client implements GomokuClient {
     return this.#perform('room', { action: 'claim_seat' })
   }
 
-  sendChat(text: string): Promise<ActionResult> {
-    return this.#perform('room', { action: 'send_chat', data: { text } })
+  /**
+   * Counts the messages as the server does, so that the player waits instead of being refused. A
+   * message counts from its reply on, because the server has counted it before that.
+   */
+  async sendChat(text: string): Promise<ActionResult> {
+    const result = await this.#perform('room', { action: 'send_chat', data: { text } })
+    const { room, chatBusyUntil } = this.#state
+    if (!room) return result
+    const pace = chatPace(room.config)
+    if (result.ok) {
+      this.#set({ chatBusyUntil: extendBusy(chatBusyUntil ?? 0, Date.now(), pace) })
+    } else if (result.code === 'RATE_LIMITED') {
+      // The server has probably counted messages from before this page was loaded again.
+      this.#set({ chatBusyUntil: Date.now() + pace.burst * pace.intervalMs })
+    }
+    return result
   }
 
   /** Names the position the player is looking at, so that the server can refuse an outdated one. */
@@ -908,7 +924,12 @@ class Client implements GomokuClient {
     if (room && !room.resumed) {
       // A new visit, even if the page still shows an earlier one to the same room.
       this.#connection.failRequests('TIMEOUT')
-      this.#set({ chat: OUTSIDE_ROOM.chat, pendingMove: null, retractReadyAt: null })
+      this.#set({
+        chat: OUTSIDE_ROOM.chat,
+        pendingMove: null,
+        retractReadyAt: null,
+        chatBusyUntil: null
+      })
     }
   }
 

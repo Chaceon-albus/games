@@ -277,7 +277,7 @@ describe('state of play', () => {
       watching(
         waitingRoom({
           opponent: { ...RIVAL, isOffline: true },
-          config: { autoJoinSpectator: true, disableChat: false, colorMode: 'random' }
+          config: { ...waitingRoom().config, colorMode: 'random' }
         })
       ),
       '等待双方准备',
@@ -685,30 +685,54 @@ describe('settings', () => {
     const { client, user } = await open(waitingRoom())
 
     await user.click(screen.getByRole('switch', { name: '观战自动补位' }))
-    await user.click(screen.getByRole('switch', { name: '允许聊天' }))
     await user.click(screen.getByRole('switch', { name: '随机执子分配' }))
     expect(client.calls).toEqual([
       ['configureRoom', { autoJoinSpectator: true }],
-      ['configureRoom', { disableChat: true }],
       ['configureRoom', { colorMode: 'random' }]
     ])
   })
 
-  it('has the chat switched on unless the host has disabled it', async () => {
-    const { client, user, updateRoom } = await open(waitingRoom())
-    const chat = screen.getByRole('switch', { name: '允许聊天' })
-    expect(chat).toBeChecked()
+  const { config } = waitingRoom()
 
-    updateRoom({ config: { ...waitingRoom().config, disableChat: true } })
-    expect(chat).not.toBeChecked()
-    await user.click(chat)
-    expect(client.calls).toEqual([['configureRoom', { disableChat: false }]])
+  it.each([
+    ['开启', { disableChat: false, slowChat: false }, { ...config, disableChat: true }],
+    ['慢速', { disableChat: false, slowChat: true }, config],
+    ['关闭', { disableChat: true }, config]
+  ])('has a chat that is %s', async (label, changes, before) => {
+    const { client, user, updateRoom } = await open(waitingRoom({ config: before }))
+    const chat = screen.getByRole('radiogroup', { name: '聊天' })
+    const choice = within(chat).getByRole('radio', { name: label })
+    expect(chat).toHaveAccessibleDescription('慢速时，每人每 10 秒只能发一条')
+    expect(choice).not.toBeChecked()
+    await user.click(choice)
+    expect(client.calls).toEqual([['configureRoom', changes]])
+
+    // The choice is the one of the server.
+    expect(choice).not.toBeChecked()
+    updateRoom({ config: { ...before, ...changes } })
+    expect(within(chat).getByRole('radio', { checked: true })).toBe(choice)
+  })
+
+  it('lets the keyboard choose how the chat is', async () => {
+    const { client, user } = await open(waitingRoom())
+    act(() => screen.getByRole('radio', { name: '开启' }).focus())
+    // Nobody lets go of a key at once.
+    await user.keyboard('{ArrowRight>}')
+    await waitFor(() => expect(screen.getByRole('radio', { name: '慢速' })).toHaveFocus())
+    await user.keyboard('{/ArrowRight}')
+    expect(client.calls).toEqual([['configureRoom', { disableChat: false, slowChat: true }]])
+  })
+
+  it('takes a chat for switched on in a room from before it could be slow', async () => {
+    const { slowChat: _, ...stored } = config
+    await open(waitingRoom({ config: stored }))
+    expect(screen.getByRole('radio', { checked: true })).toHaveTextContent('开启')
   })
 
   it('shows everyone else what the host has chosen', async () => {
-    await open(watching(waitingRoom()))
+    await open(watching(waitingRoom({ config: { ...config, slowChat: true } })))
     expect(screen.getByText('执子分配').parentElement).toHaveTextContent('黑白轮换')
-    expect(screen.getByText('允许聊天').parentElement).toHaveTextContent('开启')
+    expect(screen.getByText('聊天', { selector: 'dt' }).parentElement).toHaveTextContent('慢速')
     expect(screen.getAllByRole('switch').map(({ ariaLabel }) => ariaLabel)).toEqual([
       '落子确认',
       '落子音效'

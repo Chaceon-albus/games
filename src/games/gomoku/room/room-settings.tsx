@@ -1,13 +1,27 @@
+import { SLOW_CHAT_PACE } from '@shared/gomoku/limits'
 import type { RoomConfig } from '@shared/gomoku/protocol'
 import { Settings2 } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Segments } from '@/components/ui/segments'
 import { Switch } from '@/components/ui/switch'
 import { useGomokuClient } from '../client/react'
 import { reportFailure } from '../errors'
 import { useConfirmMoves, useSoundPreference } from '../preferences'
 import { useIsBlocked } from '../use-can-act'
 import { HeaderButton } from './header-button'
+
+const CHAT_LABELS = { on: '开启', slow: '慢速', off: '关闭' }
+const CHAT_CHANGES: Record<keyof typeof CHAT_LABELS, Partial<RoomConfig>> = {
+  on: { disableChat: false, slowChat: false },
+  slow: { disableChat: false, slowChat: true },
+  off: { disableChat: true }
+}
+
+function chatMode({ disableChat, slowChat }: RoomConfig): keyof typeof CHAT_LABELS {
+  if (disableChat) return 'off'
+  return slowChat ? 'slow' : 'on'
+}
 
 export function RoomSettings({ config, isHost }: { config: RoomConfig; isHost: boolean }) {
   return (
@@ -43,11 +57,10 @@ function HostSettings({ config }: { config: RoomConfig }) {
         isBlocked={isBlocked}
         onChange={autoJoinSpectator => change({ autoJoinSpectator })}
       />
-      <SwitchRow
-        label="允许聊天"
-        isOn={!config.disableChat}
+      <ChatRow
+        mode={chatMode(config)}
         isBlocked={isBlocked}
-        onChange={isAllowed => change({ disableChat: !isAllowed })}
+        onChange={mode => change(CHAT_CHANGES[mode])}
       />
       <SwitchRow
         label="随机执子分配"
@@ -63,7 +76,7 @@ function HostSettings({ config }: { config: RoomConfig }) {
 function CurrentSettings({ config }: { config: RoomConfig }) {
   const rows = [
     ['观战自动补位', config.autoJoinSpectator ? '开启' : '关闭'],
-    ['允许聊天', config.disableChat ? '关闭' : '开启'],
+    ['聊天', CHAT_LABELS[chatMode(config)]],
     ['执子分配', config.colorMode === 'random' ? '随机分配' : '黑白轮换']
   ]
   return (
@@ -103,6 +116,34 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       </h2>
       {children}
     </section>
+  )
+}
+
+interface ChatRowProps {
+  mode: keyof typeof CHAT_LABELS
+  isBlocked: boolean
+  onChange: (mode: keyof typeof CHAT_LABELS) => void
+}
+
+function ChatRow({ mode, isBlocked, onChange }: ChatRowProps) {
+  const id = useId()
+  return (
+    <div className="py-1">
+      <div className="flex min-h-10 items-center justify-between gap-4">
+        <span id={id}>聊天</span>
+        <Segments
+          aria-labelledby={id}
+          aria-describedby={`${id}hint`}
+          options={CHAT_LABELS}
+          value={mode}
+          blocked={isBlocked}
+          onValueChange={onChange}
+        />
+      </div>
+      <p id={`${id}hint`} className="text-xs text-muted-foreground">
+        慢速时，每人每 {SLOW_CHAT_PACE.intervalMs / 1_000} 秒只能发一条
+      </p>
+    </div>
   )
 }
 

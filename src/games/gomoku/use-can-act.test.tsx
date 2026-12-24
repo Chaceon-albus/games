@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { act, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inRoom, matchRoom, ME, player, RIVAL, waitingRoom } from '@/test/fake-gomoku-client'
 import { setMedia, TOUCH, WIDE_SCREEN } from '@/test/media'
@@ -91,13 +91,27 @@ describe.each([
   it('blocks the settings of the room', async () => {
     const { client, user, update } = renderGomoku(inRoom(MY_TURN, underWay))
     await user.click(button('设置'))
-    const chat = screen.getByRole('switch', { name: '允许聊天' })
-    await user.click(chat)
+    const colors = screen.getByRole('switch', { name: '随机执子分配' })
+    const silence = screen.getByRole('radio', { name: '关闭' })
+    for (const setting of [colors, silence]) {
+      expect(setting).toHaveAttribute('aria-disabled', 'true')
+      await user.click(setting)
+    }
+    await user.keyboard('{ArrowLeft>}')
+    await act(() => new Promise(resolve => setTimeout(resolve)))
+    await user.keyboard('{/ArrowLeft}')
+    expect(silence).toHaveFocus()
+    await user.tab()
+    expect(silence).not.toHaveFocus()
     expect(client.calls).toEqual([])
 
     update(FAILED)
-    await user.click(chat)
-    expect(client.calls).toEqual([['configureRoom', { disableChat: true }]])
+    await user.click(colors)
+    await user.click(silence)
+    expect(client.calls).toEqual([
+      ['configureRoom', { colorMode: 'random' }],
+      ['configureRoom', { disableChat: true }]
+    ])
   })
 
   it('sends no message', async () => {

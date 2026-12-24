@@ -5,6 +5,7 @@ import {
   SOCKET_SILENCE_TIMEOUT_MS,
   WAITING_AUDIT_INTERVAL_MS
 } from '@shared/gomoku/limits'
+import { chatPace } from '@shared/gomoku/pace'
 import {
   CLOSE,
   PROTOCOL_VERSION,
@@ -221,11 +222,12 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     const { membershipId } = findMember(room.game, playerId)!.member
     const now = Date.now()
     if (hasCompleted(room, membershipId, frame)) return { ok: true }
-    const pace = this.limiter.checkAction(playerId, frame, now)
-    if (pace === 'refused') return refuse('RATE_LIMITED', 'Too soon after the last such action')
+    if (frame.action === 'send_chat') return this.chat(ws, playerId, frame, now)
+    if (!this.limiter.allowAction(playerId, frame, now)) {
+      return refuse('RATE_LIMITED', 'Too soon after the last such action')
+    }
 
     if (frame.action === 'leave_room') return this.leave(ws, playerId)
-    if (frame.action === 'send_chat') return this.chat(ws, playerId, frame, pace === 'repeated')
     if (isMatchFrame(frame)) {
       if (!hasSeat(room.game, playerId)) {
         return refuse('PERMISSION_DENIED', 'Only the players of a match can do this')
@@ -284,21 +286,22 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
 
   /**
    * Chat is never stored. A client that lost the reply sends the message again with the same id, by
-   * which receivers recognise it. Right after the first delivery only the sender can have missed it.
+   * which receivers recognise it. As long as the limiter remembers the first delivery, only the sender
+   * can have missed it.
    */
-  private chat(
-    ws: WebSocket,
-    playerId: string,
-    { requestId, data }: ChatFrame,
-    isRepeated: boolean
-  ): Reply {
+  private chat(ws: WebSocket, playerId: string, request: ChatFrame, now: number): Reply {
     const { game } = this.room!
-    const refusal = checkChat(game, playerId)
-    if (refusal) {
-      // Sent again once chat is allowed, the message has to reach everyone.
-      if (!isRepeated) this.limiter.withdrawAction(playerId, 'send_chat')
-      return refusal
+    const isRepeated = this.limiter.wasAllowedLast(playerId, request)
+    if (!isRepeated) {
+      // This comes first, because a message that nobody may write does not count. Sent again once chat
+      // is allowed, it has to reach everyone.
+      const refusal = checkChat(game, playerId)
+      if (refusal) return refusal
+      if (!this.limiter.allowAction(playerId, request, now, chatPace(game.config))) {
+        return refuse('RATE_LIMITED', 'Too many messages')
+      }
     }
+    const { requestId, data } = request
     const frame = chatFrame({
       id: `${playerId}:${requestId}`,
       senderId: playerId,

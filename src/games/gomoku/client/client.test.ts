@@ -1208,13 +1208,24 @@ describe('losing the connection in a room', () => {
   it('repeats nothing in another visit to the same room', async () => {
     const { client, state } = await inRoom()
     push('chat_message', chatLine('a'))
+    void client.requestRetract()
+    await ack(lastFrame())
+    void client.sendChat('你好')
+    await ack(lastFrame())
+    expect(state().retractReadyAt).not.toBeNull()
+    expect(state().chatBusyUntil).not.toBeNull()
     const placing = track(client.placeStone({ row: 8, col: 8 }))
     server.socket.drop()
     await pass(500)
     await serveRoom(playing({ revision: 14 }), { resumed: false })
     expect(frames()).toEqual([])
     expect(placing.result).toEqual(failed('TIMEOUT'))
-    expect(state()).toMatchObject({ pendingMove: null, chat: [], retractReadyAt: null })
+    expect(state()).toMatchObject({
+      pendingMove: null,
+      chat: [],
+      retractReadyAt: null,
+      chatBusyUntil: null
+    })
   })
 
   it('repeats nothing that is 15 s old', async () => {
@@ -1883,6 +1894,7 @@ describe('several tabs', () => {
         chat: [],
         pendingMove: null,
         retractReadyAt: null,
+        chatBusyUntil: null,
         pendingActions: new Set()
       }
 
@@ -1930,9 +1942,12 @@ describe('several tabs', () => {
         const retracting = track(client.requestRetract())
         await ack(lastFrame())
         expect(retracting.result).toEqual(OK)
+        void client.sendChat('你好')
+        await ack(lastFrame())
         const placing = track(client.placeStone({ row: 8, col: 8 }))
         expect(state()).toMatchObject({ pendingMove: { row: 8, col: 8 } })
         expect(state().retractReadyAt).not.toBeNull()
+        expect(state().chatBusyUntil).not.toBeNull()
         server.socket.drop()
         visitAndLeave(ROOM)
         await pass(500)
@@ -2479,6 +2494,42 @@ describe('actions in a room', () => {
     server.session!.roomId = null
     await ack(lastFrame())
     expect(state().retractReadyAt).toBeNull()
+  })
+
+  it('counts the messages that the server has taken, from the reply on', async () => {
+    const { client, state } = await inRoom()
+    void client.sendChat('一')
+    await pass(1_000)
+    expect(state().chatBusyUntil).toBeNull()
+    await ack(lastFrame())
+    expect(state().chatBusyUntil).toBe(START + 1_000 + 3_000)
+    void client.sendChat('二')
+    await ack(lastFrame())
+    expect(state().chatBusyUntil).toBe(START + 1_000 + 6_000)
+
+    void client.sendChat('三')
+    await reject('CHAT_DISABLED', lastFrame())
+    expect(state().chatBusyUntil).toBe(START + 1_000 + 6_000)
+
+    void client.leaveRoom()
+    server.session!.roomId = null
+    await ack(lastFrame())
+    expect(state().chatBusyUntil).toBeNull()
+  })
+
+  it.each([
+    ['', false, 3_000, 15_000],
+    [' slow', true, 10_000, 10_000]
+  ])('counts at the pace of a%s chat', async (_, slowChat, afterOne, afterRefusal) => {
+    const { client, state } = await inRoom(playing({ config: { ...roomState.config, slowChat } }))
+    void client.sendChat('一')
+    await ack(lastFrame())
+    expect(state().chatBusyUntil).toBe(START + afterOne)
+
+    // The server knows of messages that this page does not, for example from before a reload.
+    void client.sendChat('二')
+    await reject('RATE_LIMITED', lastFrame())
+    expect(state().chatBusyUntil).toBe(START + afterRefusal)
   })
 
   describe('resigning while the match moves on', () => {

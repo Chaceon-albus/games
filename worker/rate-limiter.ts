@@ -1,10 +1,14 @@
 import {
-  CHAT_INTERVAL_MS,
+  CHAT_PACE,
   FRAME_BUCKET_CAPACITY,
   FRAME_BUCKET_REFILL_PER_SECOND,
   MAX_CONSECUTIVE_REJECTIONS,
-  ROOM_ACTION_INTERVAL_MS
+  READY_PACE,
+  ROOM_ACTION_INTERVAL_MS,
+  SLOW_CHAT_PACE,
+  type Pace
 } from '@shared/gomoku/limits'
+import { extendBusy, nextAllowedAt } from '@shared/gomoku/pace'
 import type { RequestAction } from '@shared/gomoku/protocol'
 
 interface Request {
@@ -15,35 +19,38 @@ interface Request {
 interface Usage {
   tokens: number
   refilledAt: number
-  /** The request that started the last interval, per kind of spaced action. */
-  lastActions: Partial<Record<SpacedAction, Request & { readonly at: number }>>
+  /** What was allowed so far, per kind of action that has a pace. */
+  paced: Partial<Record<PacedKind, { readonly last: Request; readonly busyUntil: number }>>
   /** Rate rejections in a row */
   rejections: number
 }
 
-type SpacedAction = 'room' | 'chat'
+type PacedKind = keyof typeof PACES
 
-const INTERVALS: Record<SpacedAction, number> = {
-  room: ROOM_ACTION_INTERVAL_MS,
-  chat: CHAT_INTERVAL_MS
+const PACES = {
+  room: { burst: 1, intervalMs: ROOM_ACTION_INTERVAL_MS },
+  ready: READY_PACE,
+  chat: CHAT_PACE
 }
 
-const SPACED_ACTIONS: Partial<Record<RequestAction, SpacedAction>> = {
+const PACED_ACTIONS: Partial<Record<RequestAction, PacedKind>> = {
   create_room: 'room',
   join_room: 'room',
   claim_seat: 'room',
+  toggle_ready: 'ready',
   send_chat: 'chat'
 }
 
-// After this much silence the bucket is full and every interval has passed.
+// After this much silence the bucket is full and nobody is busy any more.
 const FORGET_AFTER_MS = Math.max(
   (FRAME_BUCKET_CAPACITY / FRAME_BUCKET_REFILL_PER_SECOND) * 1_000,
-  ...Object.values(INTERVALS)
+  ...[...Object.values(PACES), SLOW_CHAT_PACE].map(({ burst, intervalMs }) => burst * intervalMs)
 )
 
 /**
  * Flood control per player rather than per socket, so that reconnecting does not reset it. It lives
- * in memory only: by the time an object hibernates, it has nothing left to remember.
+ * in memory only: an object hibernates when nobody has sent anything for a while, and then there is
+ * next to nothing left to remember.
  */
 export class RateLimiter {
   private readonly players = new Map<string, Usage>()
@@ -60,32 +67,30 @@ export class RateLimiter {
   }
 
   /**
-   * Checks the minimum interval of an action. `repeated` means that this very request started the
-   * running interval: a resend after a lost connection must not be refused for coming too soon.
+   * Whether this very request was the last of its kind to be allowed. A client that has lost the reply
+   * sends it again.
    */
-  checkAction(
-    playerId: string,
-    { action, requestId }: Request,
-    now: number
-  ): 'allowed' | 'repeated' | 'refused' {
-    const kind = SPACED_ACTIONS[action]
-    if (!kind) return 'allowed'
-    const { lastActions } = this.usageOf(playerId, now)
-    const last = lastActions[kind]
-    if (last && now - last.at < INTERVALS[kind]) {
-      return last.action === action && last.requestId === requestId ? 'repeated' : 'refused'
-    }
-    lastActions[kind] = { action, requestId, at: now }
-    return 'allowed'
+  wasAllowedLast(playerId: string, { action, requestId }: Request): boolean {
+    const kind = PACED_ACTIONS[action]
+    const last = kind && this.players.get(playerId)?.paced[kind]?.last
+    return last?.action === action && last.requestId === requestId
   }
 
-  /**
-   * Forgets the action that was allowed last, because it did not take place. It starts no interval,
-   * and sending it again is not a resend.
-   */
-  withdrawAction(playerId: string, action: RequestAction): void {
-    const kind = SPACED_ACTIONS[action]
-    if (kind) delete this.players.get(playerId)?.lastActions[kind]
+  /** Checks the pace of an action, which a room may set for its chat, and counts what it allows. */
+  allowAction(
+    playerId: string,
+    { action, requestId }: Request,
+    now: number,
+    chatPace: Pace = CHAT_PACE
+  ): boolean {
+    const kind = PACED_ACTIONS[action]
+    if (!kind) return true
+    const pace = kind === 'chat' ? chatPace : PACES[kind]
+    const { paced } = this.usageOf(playerId, now)
+    const busyUntil = paced[kind]?.busyUntil ?? 0
+    if (now < nextAllowedAt(busyUntil, pace)) return false
+    paced[kind] = { last: { action, requestId }, busyUntil: extendBusy(busyUntil, now, pace) }
+    return true
   }
 
   /**
@@ -107,7 +112,7 @@ export class RateLimiter {
       for (const [id, { refilledAt }] of this.players) {
         if (now - refilledAt >= FORGET_AFTER_MS) this.players.delete(id)
       }
-      usage = { tokens: FRAME_BUCKET_CAPACITY, refilledAt: now, lastActions: {}, rejections: 0 }
+      usage = { tokens: FRAME_BUCKET_CAPACITY, refilledAt: now, paced: {}, rejections: 0 }
       this.players.set(playerId, usage)
     }
     return usage
