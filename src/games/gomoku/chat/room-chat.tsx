@@ -7,6 +7,7 @@ import { Spectators } from '../room/spectators'
 import { ChatComposer } from './chat-composer'
 import { ChatLog } from './chat-log'
 import { ChatSheet } from './chat-sheet'
+import { useDraft } from './use-draft'
 import { useUnreadCount } from './use-unread-count'
 import './chat.css'
 
@@ -24,7 +25,7 @@ export function RoomChat({ selfId, spectators, playStatus, needsPlayer, isInline
   const [isOpen, setIsOpen] = useState(false)
   const unreadCount = useUnreadCount(messages, selfId, isInline || isOpen)
   // Kept here, because the sheet can close and open again before the server has answered.
-  const [draft, setDraft] = useState('')
+  const draft = useDraft()
   const headingId = useId()
   const logRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLButtonElement>(null)
@@ -38,7 +39,7 @@ export function RoomChat({ selfId, spectators, playStatus, needsPlayer, isInline
   const conversation = (
     <>
       <ChatLog logRef={logRef} messages={messages} selfId={selfId} />
-      <ChatComposer draft={draft} setDraft={setDraft} />
+      <ChatComposer draft={draft} />
     </>
   )
 

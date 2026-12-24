@@ -1,21 +1,18 @@
 import { CHAT_MAX_LENGTH } from '@shared/gomoku/limits'
 import { SendHorizontal } from 'lucide-react'
-import { useId, type Dispatch, type SetStateAction, type SubmitEvent } from 'react'
+import { useEffect, useId, type SubmitEvent } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
 import { cn } from '@/lib/utils'
 import { useGomokuClient, useGomokuState } from '../client/react'
 import { reportFailure } from '../errors'
 import { useIsBlocked } from '../use-can-act'
+import type { Draft } from './use-draft'
 
 /** From here on the player sees how much room is left. */
 const COUNT_FROM = CHAT_MAX_LENGTH * 0.8
 
-interface ChatComposerProps {
-  draft: string
-  setDraft: Dispatch<SetStateAction<string>>
-}
-
-export function ChatComposer({ draft, setDraft }: ChatComposerProps) {
+export function ChatComposer({ draft }: { draft: Draft }) {
+  const { text, setText, setUnsent, setIsComposing } = draft
   const client = useGomokuClient()
   const isMuted = useGomokuState(state => state.room?.config.disableChat ?? false)
   const isSpectator = useGomokuState(state => state.room?.self.role === 'spectator')
@@ -23,16 +20,22 @@ export function ChatComposer({ draft, setDraft }: ChatComposerProps) {
   const countId = useId()
 
   const isClosed = isMuted || isSpectator
-  const message = isClosed ? '' : draft.trim()
+  const message = isClosed ? '' : text.trim()
   // Characters rather than UTF-16 units, as in the schema of the protocol
   const length = Array.from(message).length
   const isTooLong = length > CHAT_MAX_LENGTH
 
+  // A field that closes or goes away cuts off an input method, and no event has to say so.
+  useEffect(() => () => setIsComposing(false), [isClosed, setIsComposing])
+
   const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault()
+    // Free for the next message before the server has answered this one
+    setText('')
+    // Chrome does not report that this ends a composition.
+    setIsComposing(false)
     const isSent = await reportFailure(client.sendChat(message))
-    // Whatever was typed in the meantime stays.
-    if (isSent) setDraft(current => (current === draft ? '' : current))
+    if (!isSent) setUnsent(text)
   }
 
   return (
@@ -56,8 +59,10 @@ export function ChatComposer({ draft, setDraft }: ChatComposerProps) {
           disabled={isClosed}
           autoComplete="off"
           enterKeyHint="send"
-          value={isClosed ? '' : draft}
-          onChange={event => setDraft(event.target.value)}
+          value={isClosed ? '' : text}
+          onChange={event => setText(event.target.value)}
+          onCompositionStart={() => setIsComposing(true)}
+          onCompositionEnd={() => setIsComposing(false)}
         />
         {/* A narrow field has only room for it above the text. */}
         {length >= COUNT_FROM && (

@@ -19,6 +19,12 @@ const send = () => screen.getByRole('button', { name: '发送' })
 const chatBar = () => screen.getByRole('button', { name: /^聊天/ })
 const log = () => screen.getByRole('log', { name: '聊天记录' })
 
+/** Types with an input method, which goes on changing these letters until it is done. */
+function compose(letters: string) {
+  fireEvent.compositionStart(field())
+  fireEvent.change(field(), { target: { value: letters } })
+}
+
 const room = waitingRoom({ opponent: RIVAL })
 const watchingRoom: RoomStateView = {
   ...matchRoom([]),
@@ -275,6 +281,18 @@ describe('chat beside the board', () => {
     expect(field()).toHaveValue('')
   })
 
+  it('is free for the next message before the server has answered', async () => {
+    const { client, user } = renderWide(room)
+    const answer = Promise.withResolvers<ActionResult>()
+    vi.spyOn(client, 'sendChat').mockReturnValue(answer.promise)
+
+    await user.type(field(), '你好{Enter}')
+    expect(field()).toHaveValue('')
+    await user.type(field(), '再来')
+    await act(async () => answer.resolve({ ok: true }))
+    expect(field()).toHaveValue('再来')
+  })
+
   it('sends no blank message', async () => {
     const { client, user } = renderWide(room)
     await user.type(field(), '   {Enter}')
@@ -289,6 +307,66 @@ describe('chat beside the board', () => {
     await user.type(field(), '你好{Enter}')
     expect(await screen.findByText('操作太频繁，请稍后再试')).toBeInTheDocument()
     expect(field()).toHaveValue('你好')
+  })
+
+  it('keeps the text also if it was sent in the middle of a composition', async () => {
+    const { client, user } = renderWide(room)
+    const answer = Promise.withResolvers<ActionResult>()
+    const sendChat = vi.spyOn(client, 'sendChat').mockReturnValue(answer.promise)
+
+    compose('zai')
+    await user.click(send())
+    expect(sendChat).toHaveBeenCalledWith('zai')
+    expect(field()).toHaveValue('')
+    await act(async () => answer.resolve({ ok: false, code: 'RATE_LIMITED' }))
+    expect(field()).toHaveValue('zai')
+  })
+
+  it('puts the text it could not send before what was typed since', async () => {
+    const { client, user } = renderWide(room)
+    const answer = Promise.withResolvers<ActionResult>()
+    vi.spyOn(client, 'sendChat').mockReturnValue(answer.promise)
+
+    await user.type(field(), '你好{Enter}再')
+    await act(async () => {
+      answer.resolve({ ok: false, code: 'TIMEOUT' })
+      await new Promise(resolve => setTimeout(resolve))
+      // React has not updated the field yet.
+      expect(field()).toHaveValue('再')
+      fireEvent.change(field(), { target: { value: '再来' } })
+    })
+    expect(field()).toHaveValue('你好再来')
+  })
+
+  it('leaves the text alone while an input method is at work on it', async () => {
+    const { client, user } = renderWide(room)
+    const answer = Promise.withResolvers<ActionResult>()
+    vi.spyOn(client, 'sendChat').mockReturnValue(answer.promise)
+
+    await user.type(field(), '你好{Enter}')
+    fireEvent.compositionStart(field())
+    await act(async () => answer.resolve({ ok: false, code: 'RATE_LIMITED' }))
+    expect(field()).toHaveValue('')
+    fireEvent.change(field(), { target: { value: 'zai' } })
+    expect(field()).toHaveValue('zai')
+
+    fireEvent.change(field(), { target: { value: '再来' } })
+    fireEvent.compositionEnd(field())
+    expect(field()).toHaveValue('你好再来')
+  })
+
+  it('gets back what could not be sent, also if it was muted in between', async () => {
+    const { client, user, updateRoom } = renderWide(room)
+    const answer = Promise.withResolvers<ActionResult>()
+    vi.spyOn(client, 'sendChat').mockReturnValue(answer.promise)
+
+    await user.type(field(), '你好{Enter}')
+    // The input method is cut off, and no event says so.
+    compose('zai')
+    updateRoom({ config: { ...room.config, disableChat: true } })
+    await act(async () => answer.resolve({ ok: false, code: 'CHAT_DISABLED' }))
+    updateRoom({ config: room.config })
+    expect(field()).toHaveValue('你好zai')
   })
 
   it('counts characters as the server does', async () => {
@@ -420,7 +498,22 @@ describe('chat on a small screen', () => {
     expect(field()).toHaveValue('写到一半')
   })
 
-  it('is empty again once a message has been sent, also if it was closed in between', async () => {
+  it('gets back what could not be sent, also if it was closed in between', async () => {
+    const { client, user } = renderGomoku(inRoom(room))
+    const answer = Promise.withResolvers<ActionResult>()
+    vi.spyOn(client, 'sendChat').mockReturnValue(answer.promise)
+
+    await user.click(chatBar())
+    await user.type(field(), '你好{Enter}')
+    // The input method is cut off, and no event says so.
+    compose('zai')
+    await user.click(screen.getByRole('button', { name: '收起聊天' }))
+    await act(async () => answer.resolve({ ok: false, code: 'TIMEOUT' }))
+    await user.click(chatBar())
+    expect(field()).toHaveValue('你好zai')
+  })
+
+  it('leaves an input method alone, also if it was closed in between', async () => {
     const { client, user } = renderGomoku(inRoom(room))
     const answer = Promise.withResolvers<ActionResult>()
     vi.spyOn(client, 'sendChat').mockReturnValue(answer.promise)
@@ -429,10 +522,11 @@ describe('chat on a small screen', () => {
     await user.type(field(), '你好{Enter}')
     await user.click(screen.getByRole('button', { name: '收起聊天' }))
     await user.click(chatBar())
-    expect(field()).toHaveValue('你好')
-
-    await act(async () => answer.resolve({ ok: true }))
-    expect(field()).toHaveValue('')
+    compose('zai')
+    await act(async () => answer.resolve({ ok: false, code: 'TIMEOUT' }))
+    expect(field()).toHaveValue('zai')
+    fireEvent.compositionEnd(field())
+    expect(field()).toHaveValue('你好zai')
   })
 
   it('keeps the state of play in view', async () => {
