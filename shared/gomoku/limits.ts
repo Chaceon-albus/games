@@ -78,5 +78,9 @@ export const RECONNECT_RESET_AFTER_MS = 5 * SECOND
 // plan. A hidden page may run its timers only once a minute, and even then a failed renewal has to
 // leave time for another one.
 export const CONNECTION_RENEWAL_MS = 170 * SECOND
+// How long a page that nobody can see keeps its connection, unless its player is in a match or the
+// opponent could begin one
+export const LOBBY_BACKGROUND_LIMIT_MS = 5 * MINUTE
+export const ROOM_BACKGROUND_LIMIT_MS = 15 * MINUTE
 export const REQUEST_RESEND_WINDOW_MS = 15 * SECOND
 export const CHAT_HISTORY_LIMIT = 200

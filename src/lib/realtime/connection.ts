@@ -7,6 +7,7 @@ export type RealtimeStatus =
   | 'connecting' // from the first request of an attempt to the first snapshot
   | 'synced' // live, requests allowed
   | 'waiting' // lost, next attempt at retryAt
+  | 'resting' // given up because nobody needed it, until the page is on screen again
 
 export interface RealtimeState {
   status: RealtimeStatus
@@ -40,6 +41,8 @@ export interface RealtimeHandlers {
   receive(text: string, isLate: boolean): void
   /** The attempt failed or the connection broke. The code is null if the server did not close it. */
   lost(closeCode: number | null): RetryPace
+  /** Asked at every beat of a working connection. One that is not needed is given up. */
+  isNeeded(): boolean
   /** The state has changed. */
   changed(state: RealtimeState): void
 }
@@ -91,6 +94,9 @@ interface Successor {
  *
  * A second timer gives a synced connection a successor at a certain age. The status stays the same
  * until that one takes over, and also if it fails: then the timer tries again.
+ *
+ * One that nobody needs is closed at the next beat. It is then resting, and goes on with connecting as
+ * soon as the page is shown.
  */
 export class RealtimeConnection<Ack, Code extends string> {
   readonly #handlers: RealtimeHandlers
@@ -182,10 +188,12 @@ export class RealtimeConnection<Ack, Code extends string> {
 
   /** Checks a connection that may have died unnoticed, or retries at once instead of waiting. */
   wake(reason: WakeReason): void {
-    if (this.#status === 'idle') return
+    const isResting = this.#status === 'resting'
+    // The network alone brings nobody back who could need the connection.
+    if (this.#status === 'idle' || (isResting && reason === 'online')) return
     // Before `online` there was another network or none, so not even a socket that looks open is of
     // any use.
-    if (this.#status === 'waiting' || reason === 'online') {
+    if (isResting || this.#status === 'waiting' || reason === 'online') {
       this.connect()
     } else if (this.#status === 'connecting') {
       // An attempt from before the page was frozen may never finish.
@@ -379,6 +387,15 @@ export class RealtimeConnection<Ack, Code extends string> {
     this.#startTimer(this.#options.heartbeatTimeoutMs, () => this.#checkHeartbeat(socket))
   }
 
+  #beat(socket: WebSocket): void {
+    if (this.#handlers.isNeeded()) {
+      this.#ping(socket)
+      return
+    }
+    this.#supersede()
+    this.#setStatus('resting')
+  }
+
   /**
    * The pings go out at a steady interval even while frames keep arriving, because the server judges
    * this side by what it hears from it.
@@ -403,8 +420,8 @@ export class RealtimeConnection<Ack, Code extends string> {
     }
     // The clock may have been set back, which must not stretch the pause.
     const pause = Math.min(heartbeatIntervalMs - sincePing, heartbeatIntervalMs)
-    if (pause > 0) this.#startTimer(pause, () => this.#ping(socket))
-    else this.#ping(socket)
+    if (pause > 0) this.#startTimer(pause, () => this.#beat(socket))
+    else this.#beat(socket)
   }
 
   #lose(closeCode: number | null): void {

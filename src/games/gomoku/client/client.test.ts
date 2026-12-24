@@ -201,7 +201,12 @@ const closeOtherTab = () => localStorage.removeItem(TAB_KEY)
 
 const goOffline = () => window.dispatchEvent(new Event('offline'))
 const comeOnline = () => window.dispatchEvent(new Event('online'))
-const becomeVisible = () => document.dispatchEvent(new Event('visibilitychange'))
+const setVisibility = (state: DocumentVisibilityState) => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+const becomeVisible = () => setVisibility('visible')
+const becomeHidden = () => setVisibility('hidden')
 
 describe('starting', () => {
   it('does nothing before start()', async () => {
@@ -1651,6 +1656,185 @@ describe('renewing the connection', () => {
     await serveLobby()
     expect(leaving.result).toEqual(OK)
     expect(state().phase).toBe('lobby')
+  })
+})
+
+describe('a page in the background', () => {
+  const MINUTE = 60_000
+  /** Until the beat at which a connection is given up */
+  const BEAT = 25_000
+
+  /** Two players of whom none is ready */
+  const idle = waiting({
+    host: { ...roomState.host!, isReady: false },
+    opponent: { ...roomState.opponent!, isReady: false, isOffline: false }
+  })
+
+  /** Lets time pass, in which the server accepts every new connection to the room. */
+  async function stay(room: RoomStateView, ms: number) {
+    const end = Date.now() + ms
+    while (Date.now() < end) {
+      await pass(Math.min(5_000, end - Date.now()))
+      if (server.socket.readyState !== WebSocket.CONNECTING) continue
+      await serveRoom(room)
+      server.sockets.at(-2)!.drop(4002)
+    }
+  }
+
+  /** A page that has been in the background for so long that it has given up its place. */
+  async function away() {
+    const harness = await inRoom(idle)
+    becomeHidden()
+    await stay(idle, 15 * MINUTE + BEAT)
+    expect(harness.state().connection.status).toBe('resting')
+    server.calls.length = 0
+    return harness
+  }
+
+  it('gives up its connection to the lobby after 5 minutes, until it is shown', async () => {
+    const { state, events } = await inLobby()
+    becomeHidden()
+    await pass(5 * MINUTE - 1)
+    expect(state().connection.status).toBe('synced')
+    await pass(BEAT)
+    expect(state()).toMatchObject({
+      phase: 'lobby',
+      rooms: LIST,
+      connection: { status: 'resting', attempt: 0, retryAt: null }
+    })
+    expect(server.sockets.map(({ readyState }) => readyState)).not.toContain(WebSocket.OPEN)
+
+    server.calls.length = 0
+    goOffline()
+    comeOnline()
+    await pass(60 * MINUTE)
+    expect(server.calls).toEqual([])
+    becomeVisible()
+    await serveLobby()
+    expect(server.calls).toEqual(['ticket'])
+    expect(state().connection.status).toBe('synced')
+    expect(events).toEqual([])
+  })
+
+  it('keeps it if somebody has looked at the page in between', async () => {
+    const { state } = await inLobby()
+    for (let look = 1; look <= 3; look++) {
+      becomeHidden()
+      await pass(4 * MINUTE)
+      becomeVisible()
+      await pass(MINUTE)
+    }
+    await pass(60 * MINUTE)
+    expect(state().connection.status).toBe('synced')
+  })
+
+  it('may have been opened there', async () => {
+    becomeHidden()
+    const { state } = await inLobby()
+    await pass(5 * MINUTE + BEAT)
+    expect(state().connection.status).toBe('resting')
+  })
+
+  it('keeps its place in a room for 15 minutes, and explains afterwards why it is gone', async () => {
+    const { state, events } = await inRoom(idle)
+    becomeHidden()
+    await stay(idle, 15 * MINUTE - 1)
+    expect(state().connection.status).toBe('synced')
+    await stay(idle, BEAT)
+    expect(state()).toMatchObject({ phase: 'room', connection: { status: 'resting' } })
+    expect(server.sockets.length).toBeGreaterThan(4)
+    expect(server.sockets.map(({ readyState }) => readyState)).not.toContain(WebSocket.OPEN)
+
+    server.calls.length = 0
+    server.session!.roomId = null
+    becomeVisible()
+    await serveLobby()
+    expect(server.calls).toEqual(['verify', 'ticket'])
+    expect(state()).toMatchObject({ phase: 'lobby', room: null, connection: { status: 'synced' } })
+    expect(events).toEqual([{ type: 'room_lost', code: 'AWAY' }])
+  })
+
+  it('goes on in the room when it is shown in time', async () => {
+    const { state, events } = await away()
+    becomeVisible()
+    await settle()
+    expect(state()).toMatchObject({ phase: 'room', connection: { status: 'connecting' } })
+    await serveRoom(idle)
+    expect(server.calls).toEqual(['verify', `ticket ${ROOM}`])
+    expect(state()).toMatchObject({ phase: 'room', connection: { status: 'synced' } })
+    expect(events).toEqual([])
+
+    // What ends the visit much later has another reason.
+    server.session!.roomId = null
+    server.socket.drop(4003)
+    await serveLobby()
+    expect(events).toEqual([{ type: 'room_lost', code: null }])
+  })
+
+  it('leaves the session to a tab that has been opened meanwhile', async () => {
+    const { client, state, events } = await away()
+    useOtherTab()
+    becomeVisible()
+    await settle()
+    expect(server.calls).toEqual([])
+    expect(state()).toMatchObject({ phase: 'room', connection: { status: 'replaced' } })
+
+    server.session!.roomId = null
+    client.resume()
+    await serveLobby()
+    expect(events).toEqual([{ type: 'room_lost', code: null }])
+  })
+
+  it('never takes a player out of a match, but a spectator', async () => {
+    const { state } = await inRoom(playing())
+    becomeHidden()
+    await stay(playing(), 180 * MINUTE)
+    expect(state().connection.status).toBe('synced')
+    push('room_state', playing({ self: { playerId: HONG.playerId, role: 'spectator' } }))
+    await pass(BEAT)
+    expect(state().connection.status).toBe('resting')
+  })
+
+  it('stays with a player who is ready while there is an opponent, who could begin the match', async () => {
+    const ready = waiting({ opponent: { ...roomState.opponent!, isReady: false } })
+    const { state } = await inRoom(ready)
+    becomeHidden()
+    await stay(ready, 60 * MINUTE)
+    expect(state().connection.status).toBe('synced')
+    expect(sentActions()).toEqual([])
+  })
+
+  /** Ready and alone, in a page that would give its connection up if it were not for that. */
+  async function forgotten() {
+    const alone = waiting({ opponent: null })
+    const harness = await inRoom(alone)
+    becomeHidden()
+    await stay(alone, 15 * MINUTE - 1)
+    expect(sentActions()).toEqual([])
+    await stay(alone, BEAT)
+    expect(frames()).toMatchObject([{ action: 'toggle_ready', data: { ready: false } }])
+    expect(harness.state().connection.status).toBe('synced')
+    return { ...harness, alone }
+  }
+
+  it('first takes back that its player is ready, if there is no opponent', async () => {
+    const { state, alone } = await forgotten()
+    const { revision, host } = alone
+    push('room_state', { ...alone, revision: revision + 1, host: { ...host!, isReady: false } })
+    await ack(lastFrame())
+    await pass(BEAT)
+    expect(state().connection.status).toBe('resting')
+    expect(sentActions()).toEqual(['toggle_ready'])
+  })
+
+  it('stays if an opponent has come and begun the match at that very moment', async () => {
+    const { state, events } = await forgotten()
+    push('room_state', playing({ revision: 99 }))
+    await reject('PERMISSION_DENIED', lastFrame())
+    await stay(playing({ revision: 99 }), 60 * MINUTE)
+    expect(state()).toMatchObject({ room: { matchId: MATCH }, connection: { status: 'synced' } })
+    expect(sentActions()).toEqual(['toggle_ready'])
+    expect(events).toMatchObject([{ type: 'match_started' }])
   })
 })
 

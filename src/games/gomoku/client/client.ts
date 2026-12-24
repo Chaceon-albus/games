@@ -4,11 +4,13 @@ import {
   CONNECTION_RENEWAL_MS,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
+  LOBBY_BACKGROUND_LIMIT_MS,
   RECONNECT_BASE_DELAY_MS,
   RECONNECT_MAX_DELAY_MS,
   RECONNECT_RESET_AFTER_MS,
   REQUEST_RESEND_WINDOW_MS,
-  RETRACT_COOLDOWN_MS
+  RETRACT_COOLDOWN_MS,
+  ROOM_BACKGROUND_LIMIT_MS
 } from '@shared/gomoku/limits'
 import { chatPace, extendBusy } from '@shared/gomoku/pace'
 import {
@@ -38,7 +40,7 @@ import {
   type RealtimeState,
   type RetryPace
 } from '@/lib/realtime/connection'
-import { watchPage } from '@/lib/realtime/page'
+import { watchPage, type WatchedPage } from '@/lib/realtime/page'
 import type { Reply } from '@/lib/realtime/pending-requests'
 import { createRandomId } from '@/lib/realtime/random-id'
 import { TabOwnership, type Ownership } from '@/lib/realtime/tab-ownership'
@@ -150,7 +152,7 @@ class Client implements GomokuClient {
   #isPublishing = false
 
   /** Everything between one start() and its dispose(). */
-  #run: { controller: AbortController; unwatchPage: () => void } | null = null
+  #run: { controller: AbortController; page: WatchedPage } | null = null
   #halted: 'replaced' | 'outdated' | null = null
   #target = LOBBY
   #mustVerify = true
@@ -184,6 +186,7 @@ class Client implements GomokuClient {
         prepare: signal => this.#prepare(signal),
         receive: (text, isLate) => this.#receive(text, isLate),
         lost: closeCode => this.#onLost(closeCode),
+        isNeeded: () => this.#isNeeded(),
         changed: state => this.#onConnectionChanged(state)
       },
       {
@@ -227,7 +230,7 @@ class Client implements GomokuClient {
     if (this.#run) return
     this.#run = {
       controller: new AbortController(),
-      unwatchPage: watchPage({
+      page: watchPage({
         onOffline: () => this.#connection.abandon(),
         onWake: reason => this.#connection.wake(reason),
         onHide: () => this.#ownership.release()
@@ -244,7 +247,7 @@ class Client implements GomokuClient {
   dispose(): void {
     if (!this.#run) return
     this.#run.controller.abort()
-    this.#run.unwatchPage()
+    this.#run.page.unwatch()
     this.#run = null
     this.#ownership.release()
     this.#reset('starting', 'NOT_CONNECTED')
@@ -874,6 +877,22 @@ class Client implements GomokuClient {
     return 'soon'
   }
 
+  /**
+   * A page that nobody looks at must not hold its connection for days. A proxy can charge for that
+   * time, and a room whose player has forgotten it looks to all others as if somebody waited there.
+   */
+  #isNeeded(): boolean {
+    const { room } = this.#state
+    const limit = room ? ROOM_BACKGROUND_LIMIT_MS : LOBBY_BACKGROUND_LIMIT_MS
+    if ((this.#run?.page.hiddenForMs() ?? 0) < limit) return true
+    if (!room || room.self.role === 'spectator') return false
+    // A match would end without its player, and for one who is ready it may have begun by now. Whoever
+    // is alone takes that back first, and the room decides whether it is too late.
+    const { isReady } = room[room.self.role]!
+    if (isReady && !(room.host && room.opponent)) void this.setReady(false)
+    return isReady || room.status === 'playing'
+  }
+
   #onConnectionChanged({ status, attempt, retryAt }: RealtimeState): void {
     const current = this.#state.connection
     const next = { status: this.#halted ?? status, attempt, retryAt }
@@ -882,6 +901,9 @@ class Client implements GomokuClient {
       current.attempt === next.attempt &&
       current.retryAt === next.retryAt
     if (!isSame) this.#set({ connection: next })
+
+    // By the time somebody looks at the page again, the room has probably given the place away.
+    if (status === 'resting' && this.#target.target === 'room') this.#reconsider('AWAY')
 
     // The nearly blank screen is for a single attempt only. When the player's room is out of reach,
     // the lobby shows what is going on and offers a way out.

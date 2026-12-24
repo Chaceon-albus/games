@@ -27,7 +27,8 @@ const MESSAGES: Record<ClientErrorCode, string> = {
   TIMEOUT: '服务器没有响应，请重试',
   NOT_CONNECTED: '连接尚未恢复，请稍后再试',
   NETWORK_ERROR: '无法连接服务器，请检查网络',
-  CANCELLED: '操作已取消'
+  CANCELLED: '操作已取消',
+  AWAY: '页面在后台停留太久，已离开房间'
 }
 
 export function errorMessage(code: ClientErrorCode): string {

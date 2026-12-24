@@ -25,6 +25,8 @@ export const WAITING_NOTICE = {
 const NOTICES: Record<ConnectionState['status'], Notice | null> = {
   idle: null,
   synced: null,
+  // Nobody can see the page.
+  resting: null,
   connecting: { text: '正在连接…', isBrief: true },
   waiting: WAITING_NOTICE,
   replaced: {

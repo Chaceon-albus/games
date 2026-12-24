@@ -110,6 +110,7 @@ The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines ev
 - Treat server room state as the source of truth. Optimistic UI must be reversible and must not bypass server validation.
 - Restoring a snapshot after a refresh or a reconnect must not replay sounds, toasts or results.
 - The client replaces every connection after two to three minutes, because some proxies end it after five. It moves over only once the server has accepted the next one, and nobody may notice: no message gets lost or shown twice, no notice appears, and no player looks offline.
+- A page that nobody can see gives its connection up after a while, because a proxy can charge for the time. Never do that to a player who is in a match or ready for it. Whoever is ready but alone takes that back first, so that the room decides whether a match has begun by then.
 - Resolve every URL against the origin of the page.
 - Keep the catalog page independent of game code. A game loads on demand.
 - Take colors from the theme variables in `src/index.css`. They are muted in both themes because players look at the board for a long time. Do not add pure white, pure black, strong saturation or flashing.

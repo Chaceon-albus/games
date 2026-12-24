@@ -1,15 +1,23 @@
 /** The page is on screen again, or the network is back. */
 export type WakeReason = 'visible' | 'online'
 
+export interface WatchedPage {
+  /** For how long nobody has been able to see the page. 0 while it is on screen. */
+  hiddenForMs(): number
+  unwatch(): void
+}
+
 /** Reports every moment at which a connection may have died unnoticed, or may work again. */
 export function watchPage(handlers: {
   onOffline(): void
   onWake(reason: WakeReason): void
   /** The page is closing, or going into the back-forward cache, from where it may return. */
   onHide(): void
-}): () => void {
+}): WatchedPage {
   const listening = new AbortController()
   const { signal } = listening
+  // A page can also be opened in the background.
+  let hiddenSince = Date.now()
 
   window.addEventListener('offline', () => handlers.onOffline(), { signal })
   window.addEventListener('online', () => handlers.onWake('online'), { signal })
@@ -17,6 +25,7 @@ export function watchPage(handlers: {
     'visibilitychange',
     () => {
       if (document.visibilityState === 'visible') handlers.onWake('visible')
+      else hiddenSince = Date.now()
     },
     { signal }
   )
@@ -28,5 +37,8 @@ export function watchPage(handlers: {
     { signal }
   )
   window.addEventListener('pagehide', () => handlers.onHide(), { signal })
-  return () => listening.abort()
+  return {
+    hiddenForMs: () => (document.visibilityState === 'hidden' ? Date.now() - hiddenSince : 0),
+    unwatch: () => listening.abort()
+  }
 }

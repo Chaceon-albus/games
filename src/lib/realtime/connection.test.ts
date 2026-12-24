@@ -11,6 +11,7 @@ function setup({ random = () => 1 }: { random?: () => number } = {}) {
   const states: RealtimeState[] = []
   const received: string[] = []
   const lost = vi.fn<(code: number | null) => RetryPace>(() => 'soon')
+  const isNeeded = vi.fn(() => true)
   const prepare = vi.fn(async (_: AbortSignal) => {
     return { url: 'wss://games.test/ws', firstFrame: `hello ${prepare.mock.calls.length}` }
   })
@@ -18,6 +19,7 @@ function setup({ random = () => 1 }: { random?: () => number } = {}) {
     {
       prepare,
       lost,
+      isNeeded,
       receive(text, isLate) {
         received.push(isLate ? `late ${text}` : text)
         const [word, id] = text.split(' ')
@@ -64,6 +66,7 @@ function setup({ random = () => 1 }: { random?: () => number } = {}) {
     received,
     prepare,
     lost,
+    isNeeded,
     sync,
     state: () => states.at(-1)!,
     connect: () => {
@@ -790,5 +793,59 @@ describe('renewal', () => {
     connection.stop('REFUSED')
     expect([old.isOpen, next.isOpen]).toEqual([false, false])
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('resting', () => {
+  /** A connection that has been given up because nobody needs it. */
+  async function rested(connectedForMs = 0) {
+    const harness = setup()
+    const socket = await harness.connect()
+    await pass(connectedForMs)
+    harness.isNeeded.mockReturnValue(false)
+    await pass(25_000)
+    return { ...harness, socket }
+  }
+
+  it('begins at the next beat after the connection is no longer needed', async () => {
+    const { connect, isNeeded, lost, state } = setup()
+    const socket = await connect()
+    isNeeded.mockReturnValue(false)
+    await pass(24_999)
+    expect(state().status).toBe('synced')
+    await pass(1)
+    expect(state()).toEqual({ status: 'resting', attempt: 0, retryAt: null })
+    expect(socket.readyState).toBe(WebSocket.CLOSED)
+    expect(socket.pings).toBe(1)
+    expect(lost).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('ends when the page is shown, whatever happens to the network before', async () => {
+    const { connection, sockets, isNeeded, sync, state } = await rested()
+    connection.abandon()
+    connection.wake('online')
+    await pass(600_000)
+    expect(state().status).toBe('resting')
+    expect(sockets).toHaveLength(1)
+
+    isNeeded.mockReturnValue(true)
+    connection.wake('visible')
+    expect(state()).toEqual({ status: 'connecting', attempt: 0, retryAt: null })
+    await sync()
+    expect(state().status).toBe('synced')
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('takes a renewal along that is under way', async () => {
+    const { sockets, state } = await rested(200_000)
+    expect(state().status).toBe('resting')
+    // The first attempt at it hung, so a second one has begun.
+    expect(sockets.map(({ readyState }) => readyState)).toEqual(Array(3).fill(WebSocket.CLOSED))
+  })
+
+  it('refuses requests', async () => {
+    const { connection } = await rested()
+    expect(await connection.request('a', 'do a')).toEqual({ ok: false, code: 'NOT_CONNECTED' })
   })
 })

@@ -17,6 +17,7 @@ export type ConnectionStatus =
   | 'connecting' // ticket, socket, authentication or first snapshot under way
   | 'synced' // live, actions allowed
   | 'waiting' // dropped, next attempt at retryAt
+  | 'resting' // given up in the background, goes on as soon as the page is on screen
   | 'replaced' // another page took over, stopped until resume()
   | 'outdated' // protocol mismatch, stopped until the page reloads
 
@@ -41,8 +42,9 @@ export interface GomokuState {
 }
 
 // CANCELLED: leaveRoom() has called off this createRoom() or joinRoom(), nothing went wrong.
+// AWAY: the place in the room was given up because the page was in the background for too long.
 export type ClientErrorCode =
-  ErrorCode | 'TIMEOUT' | 'NOT_CONNECTED' | 'NETWORK_ERROR' | 'CANCELLED'
+  ErrorCode | 'TIMEOUT' | 'NOT_CONNECTED' | 'NETWORK_ERROR' | 'CANCELLED' | 'AWAY'
 export type ActionResult = { ok: true } | { ok: false; code: ClientErrorCode }
 
 // One-shot events for sounds, toasts and motion. Never emitted while restoring a snapshot.
