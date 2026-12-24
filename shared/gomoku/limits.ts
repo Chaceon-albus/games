@@ -74,5 +74,9 @@ export const HEARTBEAT_TIMEOUT_MS = 10 * SECOND
 export const RECONNECT_BASE_DELAY_MS = 500
 export const RECONNECT_MAX_DELAY_MS = 15 * SECOND
 export const RECONNECT_RESET_AFTER_MS = 5 * SECOND
+// Some proxies end every WebSocket after a fixed time, for example Vercel after 300 s on its free
+// plan. A hidden page may run its timers only once a minute, and even then a failed renewal has to
+// leave time for another one.
+export const CONNECTION_RENEWAL_MS = 170 * SECOND
 export const REQUEST_RESEND_WINDOW_MS = 15 * SECOND
 export const CHAT_HISTORY_LIMIT = 200

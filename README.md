@@ -55,6 +55,8 @@ or Firefox, or use a second browser profile.
    hibernates and its sockets stay open.
 5. After a refresh, a lost connection or a deployment, the client reconnects and receives the whole
    state again. A player who disappears keeps the seat for 60 seconds.
+6. Some proxies end every WebSocket after five minutes. So the client opens its next connection after
+   two to three, and moves over once the server has accepted it. Neither player notices.
 
 ## Configuration
 
@@ -179,9 +181,9 @@ and to prove with a shared secret that it may.
    openssl rand -hex 32
    ```
 
-2. In the Cloudflare dashboard, open `crystal-games` and add it under **Settings > Variables and
-   Secrets** as `ORIGIN_SECRET`. Choose the type **Secret**, because the next release removes
-   variables of any other type.
+2. In the Cloudflare dashboard, open `crystal-games` and add it for production under **Settings >
+   Variables and Secrets**. **Key** is `ORIGIN_SECRET`, and **Value** is the secret. Tick **Secret**,
+   because the next release removes variables without it.
 3. Pass on the whole site, not only `/api` and `/ws`, and add the secret as `X-Origin-Secret`. In
    Caddy, the site then looks like this:
 
@@ -201,9 +203,10 @@ If the game never asks for a nickname and only says **连接已断开，正在�
 differ, or `X-Forwarded-Host` is missing. To replace the secret, change it in both places. Pages
 that are open come back by themselves, but whoever is away for a minute can lose the seat.
 
-The names are the ones that [Vercel](https://vercel.com/docs/routing/rewrites) uses, so its rewrites
-fit as well. Try first whether they also pass on WebSockets, because its documentation does not say
-so, and the game cannot do without them.
+The proxy has to pass on WebSockets, because the game cannot do without them. It may end each of them
+after five minutes, see [How it works](#how-it-works). Vercel names the player and the host in the
+same headers, but its rewrites do not carry WebSockets: there, `/ws/gomoku` needs a function that
+relays them.
 
 If Cloudflare already proxies your domain, add it to the Worker as described above instead.
 Cloudflare refuses requests that pass through it twice.
@@ -291,12 +294,15 @@ The [free plan](https://developers.cloudflare.com/durable-objects/platform/prici
 requests to Durable Objects, 100,000 written rows and 5,000,000 read rows a day. Written rows run out
 first, and from then on actions fail until 00:00 UTC.
 
-- A move writes one row. Two new guests who open a room and play one match of 60 moves write about
-  115 rows in total, and every further match in that room about 70. If nothing else happened, that
-  would be enough for 870 such visits a day.
+- A move writes one row. Two new guests who open a room and play one match of 60 moves in ten minutes
+  write about 140 rows in total, and every further match in that room about 95. If nothing else
+  happened, that would be enough for 710 such visits a day.
+- An open page renews its connection about 24 times an hour. Each time costs three rows in a room and
+  two in the lobby, so about 70 and 50 rows an hour.
 - An occupied room checks whether everybody is still there: every five minutes while it waits, and
-  about every two minutes during a match. Each check costs one row and one request, so a room that
-  waits all day uses about 300 of both, and a hundred such rooms almost a third of the free plan.
+  about every two minutes during a match. Each check costs one row and one request.
+- So a room in which two players wait all day uses about 3,800 rows, and 26 such rooms the whole free
+  plan.
 - A room is gone a minute after the last player has disappeared, and then costs nothing. Heartbeats
   do not wake a room and are not charged.
 

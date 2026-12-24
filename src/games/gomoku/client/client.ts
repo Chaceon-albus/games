@@ -1,6 +1,7 @@
 import {
   CHAT_HISTORY_LIMIT,
   COMPLETED_REQUESTS_KEPT,
+  CONNECTION_RENEWAL_MS,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
   RECONNECT_BASE_DELAY_MS,
@@ -181,7 +182,7 @@ class Client implements GomokuClient {
     this.#connection = new RealtimeConnection(
       {
         prepare: signal => this.#prepare(signal),
-        receive: text => this.#receive(text),
+        receive: (text, isLate) => this.#receive(text, isLate),
         lost: closeCode => this.#onLost(closeCode),
         changed: state => this.#onConnectionChanged(state)
       },
@@ -195,6 +196,8 @@ class Client implements GomokuClient {
         reconnectMaxMs: RECONNECT_MAX_DELAY_MS,
         reconnectResetAfterMs: RECONNECT_RESET_AFTER_MS,
         requestTimeLimitMs: REQUEST_RESEND_WINDOW_MS,
+        renewAfterMs: CONNECTION_RENEWAL_MS,
+        replacedCode: CLOSE.SESSION_REPLACED.code,
         maxRepeatableRequests: COMPLETED_REQUESTS_KEPT,
         createSocket: options.createSocket ?? (url => new WebSocket(url)),
         random: options.random ?? Math.random
@@ -650,6 +653,12 @@ class Client implements GomokuClient {
   // Finding the way
 
   async #prepare(signal: AbortSignal): Promise<Destination | RetryPace> {
+    const isRenewal = this.#connection.status === 'synced'
+    // Renewing a working connection must not move the player. Whatever does so connects anew, and
+    // still has to find out whether another tab was there.
+    if (isRenewal && (this.#mustVerify || this.#entry || this.#departure)) return 'soon'
+    // Otherwise a tab that has come and gone without ending this connection has not changed anything.
+    if (isRenewal && this.#ownership.check() === 'vacant') this.#ownership.claim()
     if (this.#checkOwnership() === 'taken') return 'soon'
     // The lobby ends whatever visit the player is on when it is told to leave, so that has to be
     // known to be the one they want to end.
@@ -672,7 +681,7 @@ class Client implements GomokuClient {
     if (signal.aborted) return 'soon'
     if (!answer.ok) {
       if (answer.code === 'INVALID_SESSION') this.#endSession()
-      if (answer.code === 'NOT_ROOM_MEMBER') this.#reconsider(answer.code)
+      if (answer.code === 'NOT_ROOM_MEMBER' && !isRenewal) this.#reconsider(answer.code)
       return paceAfter(answer.code)
     }
     // Another tab may have opened while the ticket was on its way, and may even have closed again.
@@ -881,9 +890,12 @@ class Client implements GomokuClient {
     if (phase === 'starting' && player && hasFailed) this.#set({ phase: 'lobby' })
   }
 
-  #receive(text: string): void {
+  #receive(text: string, isLate: boolean): void {
     const frame = readServerFrame(text)
     if (frame === 'unknown') return
+    // The new connection has begun with a newer snapshot and repeats what was left unanswered, but
+    // nobody repeats a message.
+    if (isLate && frame !== 'invalid' && frame.type !== 'chat_message') return
     if (frame === 'invalid') {
       // Skipping it could leave a board on screen that is no longer true.
       console.error('Received an invalid frame')
@@ -904,7 +916,7 @@ class Client implements GomokuClient {
         }
         break
       case 'chat_message':
-        if (this.#target.target === 'room') this.#onChatMessage(frame.data)
+        if (this.#target.target === 'room') this.#onChatMessage(frame.data, isLate)
         break
       case 'action_ack':
         this.#connection.settle(frame.data.requestId, { ok: true, ack: frame.data })
@@ -931,6 +943,7 @@ class Client implements GomokuClient {
         chatBusyUntil: null
       })
     }
+    this.#connection.adopt()
   }
 
   #onRoomList(rooms: LobbyRoom[]): void {
@@ -967,11 +980,15 @@ class Client implements GomokuClient {
     }
   }
 
-  #onChatMessage(message: ChatMessage): void {
+  #onChatMessage(message: ChatMessage, isLate: boolean): void {
     const { chat } = this.#state
     // A repeated request makes the server send the message again, under the same id.
     if (chat.some(({ id }) => id === message.id)) return
-    this.#set({ chat: [...chat, message].slice(-CHAT_HISTORY_LIMIT) })
+    // The new connection can have been quicker than the one that it has replaced.
+    const next = isLate ? chat.findIndex(({ timestamp }) => timestamp > message.timestamp) : -1
+    const position = next < 0 ? chat.length : next
+    const messages = [...chat.slice(0, position), message, ...chat.slice(position)]
+    this.#set({ chat: messages.slice(-CHAT_HISTORY_LIMIT) })
   }
 
   #onErrorMessage({ requestId, code }: FrameData<'error_message'>): void {

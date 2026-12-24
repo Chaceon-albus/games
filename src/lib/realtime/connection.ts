@@ -33,8 +33,11 @@ export interface RealtimeHandlers {
    * itself, whatever happens to the network.
    */
   prepare(signal: AbortSignal): Promise<Destination | RetryPace>
-  /** Handles one text frame. Calls confirm() on the first snapshot. */
-  receive(text: string): void
+  /**
+   * Handles one text frame. Calls confirm() on the first snapshot, and adopt() once the server has
+   * accepted a connection. A late frame comes from a connection that has been replaced meanwhile.
+   */
+  receive(text: string, isLate: boolean): void
   /** The attempt failed or the connection broke. The code is null if the server did not close it. */
   lost(closeCode: number | null): RetryPace
   /** The state has changed. */
@@ -52,10 +55,25 @@ export interface RealtimeOptions {
   reconnectMaxMs: number
   reconnectResetAfterMs: number
   requestTimeLimitMs: number
+  /**
+   * The age at which a connection is replaced at the latest, before something on the way ends it.
+   * The last quarter is random, so that clients who have come all at once do not stay in step.
+   */
+  renewAfterMs: number
+  /** The code with which the server closes a connection after it has accepted the next one. */
+  replacedCode: number
   /** The server remembers only so many completed requests to recognise a repeated one by. */
   maxRepeatableRequests: number
   createSocket(url: string): WebSocket
   random(): number
+}
+
+/** The connection that takes over from a working one as soon as the server has accepted it. */
+interface Successor {
+  preparation: AbortController
+  socket: WebSocket | null
+  createdAt: number
+  isAuthenticating: boolean
 }
 
 /**
@@ -68,8 +86,11 @@ export interface RealtimeOptions {
  *
  * Every transition goes through #supersede(), which moves #attempt on and tears down what the old
  * attempt owned. Asynchronous callbacks compare their attempt with the current one before they act.
- * There is one timer, and the status says what it is for: the deadline of a connecting step, the
- * heartbeat while synced, or the next attempt while waiting.
+ * There is one timer for this, and the status says what it is for: the deadline of a connecting step,
+ * the heartbeat while synced, or the next attempt while waiting.
+ *
+ * A second timer gives a synced connection a successor at a certain age. The status stays the same
+ * until that one takes over, and also if it fails: then the timer tries again.
  */
 export class RealtimeConnection<Ack, Code extends string> {
   readonly #handlers: RealtimeHandlers
@@ -83,10 +104,17 @@ export class RealtimeConnection<Ack, Code extends string> {
 
   #preparation: AbortController | null = null
   #socket: WebSocket | null = null
+  #socketCreatedAt = 0
+  #successor: Successor | null = null
+  /** What it had sent before it was replaced may still be on the way. */
+  #predecessor: WebSocket | null = null
   #timer: ReturnType<typeof setTimeout> | undefined
+  #renewalTimer: ReturnType<typeof setTimeout> | undefined
 
   #stepStartedAt = 0
   #syncedAt = 0
+  /** The server may have accepted a successor of this connection, even if that one has failed. */
+  #hasOfferedSuccessor = false
   #pingSentAt = 0
   #isPingUnanswered = false
   #hasAskedAgain = false
@@ -127,8 +155,27 @@ export class RealtimeConnection<Ack, Code extends string> {
   confirm(): void {
     if (this.#status !== 'connecting' || !this.#socket) return
     const socket = this.#socket
-    this.#syncedAt = Date.now()
+    this.#startLife()
     this.#setStatus('synced')
+    this.#requests.resend(frame => socket.send(frame))
+    this.#ping(socket)
+  }
+
+  /** The server has accepted a connection. If that is the successor, it takes over. */
+  adopt(): void {
+    const successor = this.#successor
+    if (this.#status !== 'synced' || !successor?.socket) return
+    const { socket, createdAt } = successor
+    this.#successor = null
+    this.#hasOfferedSuccessor = false
+    discard(this.#predecessor)
+    this.#predecessor = this.#socket
+    this.#socket = socket
+    this.#socketCreatedAt = createdAt
+    this.#startLife()
+    this.#failures = 0
+    // Whatever the old connection has not answered by now, the server may have ignored.
+    this.#requests.interrupt()
     this.#requests.resend(frame => socket.send(frame))
     this.#ping(socket)
   }
@@ -145,7 +192,8 @@ export class RealtimeConnection<Ack, Code extends string> {
       const isOverdue = Date.now() - this.#stepStartedAt >= this.#options.stepTimeoutMs
       if (isOverdue) this.connect()
     } else if (this.#socket?.readyState !== WebSocket.OPEN) {
-      this.#lose(null)
+      // The server may have closed it in favour of a successor. That one has a deadline of its own.
+      if (!this.#successor?.isAuthenticating) this.#lose(null)
     } else if (!this.#isPingUnanswered) {
       // One that is still unanswered keeps its deadline. Asking anew would only put it off.
       this.#ping(this.#socket)
@@ -206,19 +254,108 @@ export class RealtimeConnection<Ack, Code extends string> {
       return
     }
     this.#socket = socket
+    this.#socketCreatedAt = Date.now()
     this.#startStep()
     socket.onopen = () => {
       if (attempt !== this.#attempt) return
       this.#startStep()
       socket.send(firstFrame)
     }
+    this.#listen(socket, attempt)
+  }
+
+  #listen(socket: WebSocket, attempt: number): void {
     socket.onmessage = event => {
-      if (attempt === this.#attempt) this.#hear(event.data)
+      if (attempt === this.#attempt) this.#hear(socket, event.data)
     }
     // An error is always followed by a close event, so it needs no handler of its own.
     socket.onclose = event => {
-      if (attempt === this.#attempt) this.#lose(event.code)
+      if (attempt === this.#attempt) this.#onClosed(socket, event.code)
     }
+  }
+
+  #onClosed(socket: WebSocket, code: number): void {
+    const successor = this.#successor
+    if (socket === successor?.socket) {
+      this.#dropSuccessor()
+      // Without the old connection there is nothing to go on with.
+      if (this.#socket?.readyState !== WebSocket.OPEN) this.#lose(code)
+    } else if (socket === this.#socket) {
+      const isReplaced = code === this.#options.replacedCode && this.#hasOfferedSuccessor
+      if (isReplaced && successor?.isAuthenticating) this.#awaitSuccessor()
+      // Without a successor, the code does not tell who has taken over. The next attempt finds out.
+      else this.#lose(isReplaced ? null : code)
+    }
+  }
+
+  /**
+   * The news that the server has accepted the successor can take longer than the end of the old
+   * connection. Until then nothing may be sent, because only that frame tells whose connection it is.
+   */
+  #awaitSuccessor(): void {
+    clearTimeout(this.#renewalTimer)
+    // Keeps a request from asking the old connection, which would put the deadline off.
+    this.#isPingUnanswered = true
+    this.#startTimer(this.#options.stepTimeoutMs, () => this.connect())
+  }
+
+  /** Prepares the next connection while this one is in use, so that nobody notices the change. */
+  async #renew(): Promise<void> {
+    const attempt = this.#attempt
+    const preparation = new AbortController()
+    const successor: Successor = {
+      preparation,
+      socket: null,
+      createdAt: 0,
+      isAuthenticating: false
+    }
+    this.#dropSuccessor()
+    this.#successor = successor
+    try {
+      const destination = await this.#handlers.prepare(preparation.signal)
+      if (successor !== this.#successor) return
+      if (typeof destination === 'string') {
+        this.#dropSuccessor()
+        return
+      }
+      const socket = this.#options.createSocket(destination.url)
+      successor.socket = socket
+      successor.createdAt = Date.now()
+      socket.onopen = () => {
+        if (successor !== this.#successor) return
+        successor.isAuthenticating = true
+        this.#hasOfferedSuccessor = true
+        socket.send(destination.firstFrame)
+      }
+      this.#listen(socket, attempt)
+    } catch (error) {
+      console.error(error)
+      if (successor === this.#successor) this.#dropSuccessor()
+    }
+  }
+
+  #dropSuccessor(): void {
+    const successor = this.#successor
+    this.#successor = null
+    successor?.preparation.abort()
+    discard(successor?.socket ?? null)
+  }
+
+  #startLife(): void {
+    const { renewAfterMs, random } = this.#options
+    this.#syncedAt = Date.now()
+    // Whatever ends connections at a certain age counts from their beginning.
+    const age = Math.max(this.#syncedAt - this.#socketCreatedAt, 0)
+    this.#renewAfter((renewAfterMs / 4) * (3 + random()) - age)
+  }
+
+  #renewAfter(delayMs: number): void {
+    clearTimeout(this.#renewalTimer)
+    this.#renewalTimer = setTimeout(() => {
+      // One that got stuck makes room for the next. Preparing and opening may take a step each.
+      this.#renewAfter(2 * this.#options.stepTimeoutMs)
+      void this.#renew()
+    }, delayMs)
   }
 
   #startStep(): void {
@@ -226,10 +363,13 @@ export class RealtimeConnection<Ack, Code extends string> {
     this.#startTimer(this.#options.stepTimeoutMs, () => this.#lose(null))
   }
 
-  #hear(data: unknown): void {
-    this.#isPingUnanswered = false
-    this.#hasAskedAgain = false
-    if (typeof data === 'string' && data !== this.#options.pong) this.#handlers.receive(data)
+  #hear(socket: WebSocket, data: unknown): void {
+    if (socket === this.#socket) {
+      this.#isPingUnanswered = false
+      this.#hasAskedAgain = false
+    }
+    if (typeof data !== 'string' || data === this.#options.pong) return
+    this.#handlers.receive(data, socket === this.#predecessor)
   }
 
   #ping(socket: WebSocket): void {
@@ -245,6 +385,9 @@ export class RealtimeConnection<Ack, Code extends string> {
    */
   #checkHeartbeat(socket: WebSocket): void {
     const { heartbeatIntervalMs, heartbeatTimeoutMs } = this.#options
+    // It has had long enough for its last frames.
+    discard(this.#predecessor)
+    this.#predecessor = null
     const sincePing = Date.now() - this.#pingSentAt
     if (this.#isPingUnanswered) {
       // A timer this late means that the page was throttled or frozen. The answer may be queued
@@ -286,16 +429,17 @@ export class RealtimeConnection<Ack, Code extends string> {
   #supersede(): void {
     this.#attempt++
     clearTimeout(this.#timer)
+    clearTimeout(this.#renewalTimer)
     this.#retryAt = null
     this.#preparation?.abort()
     this.#preparation = null
 
-    const socket = this.#socket
+    discard(this.#socket)
+    discard(this.#predecessor)
     this.#socket = null
-    if (socket) {
-      socket.onopen = socket.onmessage = socket.onclose = null
-      socket.close()
-    }
+    this.#predecessor = null
+    this.#dropSuccessor()
+    this.#hasOfferedSuccessor = false
 
     if (this.#status === 'synced') {
       const wasStable = Date.now() - this.#syncedAt >= this.#options.reconnectResetAfterMs
@@ -320,4 +464,10 @@ export class RealtimeConnection<Ack, Code extends string> {
     clearTimeout(this.#timer)
     this.#timer = setTimeout(run, delayMs)
   }
+}
+
+function discard(socket: WebSocket | null): void {
+  if (!socket) return
+  socket.onopen = socket.onmessage = socket.onclose = null
+  socket.close()
 }

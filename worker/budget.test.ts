@@ -127,6 +127,28 @@ it('charges a player a handful of rows for a visit', async () => {
   expect(lobby.written()).toBe(2)
 })
 
+// Every open page does this every two to three minutes, see CONNECTION_RENEWAL_MS.
+it('charges three rows for renewing the connection to a room, and two in the lobby', async () => {
+  const table = await openRoom(['甲', '乙'])
+  await startMatch(table)
+  const [host, opponent] = table.sockets
+  const lobby = await countRows(lobbyStub())
+  const room = await countRows(roomStub(table.roomId))
+  const renewed = await table.players[0]!.enterRoom(table.roomId)
+  await host!.untilClosed()
+  await settle([renewed, opponent!])
+  // The ticket comes and goes.
+  await untilWritten(lobby.written, 2)
+  await untilWritten(room.written, 1)
+
+  const player = await Player.register('丙')
+  const former = await player.enterLobby()
+  lobby.written()
+  await player.enterLobby()
+  await former.untilClosed()
+  expect(lobby.written()).toBe(2)
+})
+
 // The README derives from this what a room costs in a day without any action. That is why the times
 // are plain numbers here.
 it('charges one row for an audit that finds everybody in place', async () => {

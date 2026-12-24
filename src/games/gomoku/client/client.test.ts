@@ -1,4 +1,5 @@
 import { roomState, serverFrames } from '@shared/gomoku/fixtures'
+import { CONNECTION_RENEWAL_MS } from '@shared/gomoku/limits'
 import {
   DEFAULT_ROOM_CONFIG,
   type ErrorCode,
@@ -1503,6 +1504,156 @@ describe.each([
   })
 })
 
+describe('renewing the connection', () => {
+  it('goes on in the room without anything to notice', async () => {
+    const { client, state, events } = await inRoom()
+    const old = server.socket
+    push('chat_message', chatLine('first'))
+    await pass(CONNECTION_RENEWAL_MS)
+    expect(server.calls.at(-1)).toBe(`ticket ${ROOM}`)
+    expect(server.sockets).toHaveLength(2)
+    const statuses = new Set<string>()
+    client.subscribe(() => statuses.add(state().connection.status))
+
+    const placing = track(client.placeStone({ row: 8, col: 8 }))
+    const [request] = frames(old)
+    await serveRoom(playing())
+    push('chat_message', { ...chatLine('third'), timestamp: '2026-12-22T08:31:00.000Z' })
+    push('chat_message', chatLine('second'), old)
+    push('room_state', playing({ revision: 999 }), old)
+    old.drop(4002)
+    expect(frames()).toEqual([request])
+    expect(state().pendingMove).toEqual({ row: 8, col: 8 })
+
+    const moved = withStone(playing(), 8, 8)
+    push('room_state', moved)
+    await ack(request)
+    expect(placing.result).toEqual(OK)
+    expect(state().room).toEqual(moved)
+    expect(state().chat.map(({ id }) => id)).toEqual(['first', 'second', 'third'])
+    expect(events).toEqual([{ type: 'stone_placed', bySelf: true }])
+    expect(statuses).toEqual(new Set(['synced']))
+  })
+
+  it('goes on after another tab has come and gone', async () => {
+    const { client, state } = await inRoom()
+    useOtherTab()
+    closeOtherTab()
+    server.calls.length = 0
+    await pass(CONNECTION_RENEWAL_MS - 1)
+    const placing = track(client.placeStone({ row: 8, col: 8 }))
+    const [request] = frames()
+    await pass(1)
+    await serveRoom(playing())
+    expect(frames()).toEqual([request])
+    await ack(request)
+    expect(placing.result).toEqual(OK)
+    await pass(CONNECTION_RENEWAL_MS)
+    expect(server.calls).toEqual([`ticket ${ROOM}`, `ticket ${ROOM}`])
+    expect(server.sockets).toHaveLength(3)
+    expect(state().connection.status).toBe('synced')
+  })
+
+  it('repeats nothing in the name of another player', async () => {
+    const { client, state } = await inLobby()
+    const old = server.socket
+    // Another tab has signed out and in again, and the news of that is late.
+    server.session = { ...HONG, roomId: null }
+    await pass(CONNECTION_RENEWAL_MS)
+    const joining = track(client.joinRoom(ROOM))
+    server.socket.open()
+    old.drop(4002)
+    await settle()
+    expect(actions()).toEqual([])
+    push('authenticated', { ...serverFrames.authenticated.data, ...HONG, room: null })
+    await settle()
+    expect(joining.result).toEqual(failed('NOT_CONNECTED'))
+    expect(state().player).toEqual(HONG)
+    await pass(500)
+    await serveLobby(HONG)
+    expect(actions()).toEqual([])
+  })
+
+  it('leaves the session to another tab that uses it now', async () => {
+    const { state } = await inRoom()
+    server.calls.length = 0
+    useOtherTab()
+    await pass(CONNECTION_RENEWAL_MS)
+    expect(server.calls).toEqual([])
+    expect(state().connection.status).toBe('replaced')
+  })
+
+  it('stays where it is when the lobby refuses the ticket, and tries again', async () => {
+    const { state } = await inRoom()
+    server.answers.set('ticket', () => errorResponse(409, 'NOT_ROOM_MEMBER'))
+    await pass(CONNECTION_RENEWAL_MS)
+    expect(server.calls.at(-1)).toBe(`ticket ${ROOM}`)
+    expect(server.sockets).toHaveLength(1)
+    server.answers.clear()
+    await pass(20_000)
+    expect(server.sockets).toHaveLength(2)
+    expect(state()).toMatchObject({ phase: 'room', connection: { status: 'synced' } })
+  })
+
+  it.each([1, 10_001, 20_001, 30_001, 40_001, 50_001])(
+    'has time for two attempts within 300 s in a page whose timers run once a minute (%i)',
+    async sinceLastRun => {
+      const setTimer = globalThis.setTimeout
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0) => {
+        const nextRun = Math.ceil((Date.now() + ms) / 60_000) * 60_000
+        return setTimer(run, nextRun - Date.now())
+      }) as typeof setTimeout)
+      await pass(sinceLastRun)
+      const { client, state } = setup({ ...MING, roomId: ROOM })
+      client.start()
+      await settle()
+      // The proxy counts from the beginning of the connection, however long the rest takes.
+      await pass(9_000)
+      const old = await serveRoom(playing())
+      server.answers.set('ticket', () => {
+        server.answers.clear()
+        return errorResponse(500, 'INTERNAL_ERROR')
+      })
+      await pass(290_000)
+      expect(server.answers.size).toBe(0)
+      expect(server.socket).not.toBe(old)
+      await serveRoom(playing())
+      expect(old.isOpen).toBe(true)
+      expect(state().connection.status).toBe('synced')
+    }
+  )
+
+  it('does not get in the way of entering a room, nor of asking what another tab did there', async () => {
+    const { client } = await inLobby()
+    await pass(CONNECTION_RENEWAL_MS - 1_000)
+    const joining = track(client.joinRoom(ROOM))
+    server.session!.roomId = ROOM
+    useOtherTab()
+    closeOtherTab()
+    server.calls.length = 0
+    await pass(1_000)
+    expect(server.calls).toEqual([])
+    await ack(lastFrame(), ROOM)
+    expect(server.calls).toEqual(['verify', `ticket ${ROOM}`])
+    expect(joining.result).toEqual(OK)
+  })
+
+  it('does not get in the way of leaving', async () => {
+    const { client, state } = await inRoom()
+    await pass(CONNECTION_RENEWAL_MS - 1_000)
+    const callsBefore = server.calls.length
+    const leaving = track(client.leaveRoom())
+    await pass(2_000)
+    expect(server.calls).toHaveLength(callsBefore)
+    expect(server.sockets).toHaveLength(1)
+    server.session!.roomId = null
+    server.socket.drop(4003)
+    await serveLobby()
+    expect(leaving.result).toEqual(OK)
+    expect(state().phase).toBe('lobby')
+  })
+})
+
 describe('frames from the server', () => {
   it('ignores an older snapshot of the same connection', async () => {
     const { state, events } = await inRoom()
@@ -2075,11 +2226,14 @@ describe('several tabs', () => {
     'cancels no join that another tab has completed when that tab %s',
     async (_, end, code, status) => {
       const { client, state } = await inLobby()
+      await pass(CONNECTION_RENEWAL_MS - 1_000)
       void client.joinRoom(ROOM)
       const leaving = track(client.leaveRoom())
       // The other tab has gone straight to the room, so the lobby keeps this socket.
       useOtherTab()
       end()
+      // Not even the time to renew the connection makes this page forget the other one.
+      await pass(1_000)
       server.session!.roomId = ROOM
       await ack(lastFrame(), ROOM)
       expect(leaving.result).toEqual(failed(code))

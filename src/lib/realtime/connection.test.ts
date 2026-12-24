@@ -6,9 +6,10 @@ import { FakeSocket } from './fake-socket'
 const START = new Date('2026-12-22T08:00:00Z').getTime()
 
 /** An echo service: the frame `snapshot` completes a connection, `ack <id>` answers a request. */
-function setup({ random = () => 1 } = {}) {
+function setup({ random = () => 1 }: { random?: () => number } = {}) {
   const sockets: FakeSocket[] = []
   const states: RealtimeState[] = []
+  const received: string[] = []
   const lost = vi.fn<(code: number | null) => RetryPace>(() => 'soon')
   const prepare = vi.fn(async (_: AbortSignal) => {
     return { url: 'wss://games.test/ws', firstFrame: `hello ${prepare.mock.calls.length}` }
@@ -17,9 +18,11 @@ function setup({ random = () => 1 } = {}) {
     {
       prepare,
       lost,
-      receive(text) {
+      receive(text, isLate) {
+        received.push(isLate ? `late ${text}` : text)
         const [word, id] = text.split(' ')
         if (word === 'snapshot') connection.confirm()
+        if (word === 'accepted') connection.adopt()
         if (word === 'ack') connection.settle(id, { ok: true, ack: text })
       },
       changed: state => states.push(state)
@@ -34,6 +37,8 @@ function setup({ random = () => 1 } = {}) {
       reconnectMaxMs: 15_000,
       reconnectResetAfterMs: 5_000,
       requestTimeLimitMs: 15_000,
+      renewAfterMs: 200_000,
+      replacedCode: 4002,
       maxRepeatableRequests: 8,
       createSocket: url => {
         const socket = new FakeSocket(url)
@@ -56,6 +61,7 @@ function setup({ random = () => 1 } = {}) {
     connection,
     sockets,
     states,
+    received,
     prepare,
     lost,
     sync,
@@ -71,6 +77,7 @@ const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 
 /** The machine sleeps, or the page is frozen: the clock moves on and nothing runs. */
 const freeze = (ms: number) => vi.setSystemTime(Date.now() + ms)
+const runNextTimer = () => vi.advanceTimersToNextTimerAsync()
 
 beforeEach(() => {
   vi.useFakeTimers({ now: START })
@@ -302,7 +309,7 @@ describe('heartbeat', () => {
     const socket = await connect()
     for (let minute = 1; minute <= 5; minute++) {
       freeze(60_000)
-      await vi.runOnlyPendingTimersAsync()
+      await runNextTimer()
       expect(state().status).toBe('synced')
       expect(socket.pings).toBe(1 + minute)
     }
@@ -317,26 +324,28 @@ describe('heartbeat', () => {
 
     // The answer is queued behind the overdue timer of a page that was frozen.
     freeze(60_000)
-    await vi.runOnlyPendingTimersAsync()
+    await runNextTimer()
     expect(state().status).toBe('synced')
     socket.receive('pong')
     await pass(25_000)
     expect(state().status).toBe('synced')
 
     freeze(60_000)
-    await vi.runOnlyPendingTimersAsync()
+    await runNextTimer()
     expect(state().status).toBe('synced')
     freeze(60_000)
-    await vi.runOnlyPendingTimersAsync()
+    await runNextTimer()
     expect(state().status).toBe('waiting')
   })
 
-  it('keeps its pace when the clock is set back', async () => {
-    const { connect } = setup()
+  it('keeps its pace when the clock is set back, and so does the renewal', async () => {
+    const { connect, sockets } = setup()
     const socket = await connect()
     vi.setSystemTime(START - 3_600_000)
     await pass(35_000)
     expect(socket.pings).toBe(2)
+    await pass(165_000)
+    expect(sockets).toHaveLength(2)
   })
 })
 
@@ -387,7 +396,7 @@ describe('waking up', () => {
     await pass(25_000)
     freeze(60_000)
     connection.wake('visible')
-    await vi.runOnlyPendingTimersAsync()
+    await runNextTimer()
     expect(state().status).toBe('synced')
     expect(socket.pings).toBe(3)
     socket.receive('pong')
@@ -563,6 +572,223 @@ describe('requests', () => {
     const second = connection.request('b', 'do b', { survivesReconnect: false })
     connection.stop('REFUSED')
     expect(await second).toEqual({ ok: false, code: 'REFUSED' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('renewal', () => {
+  /** A connection that has just begun to prepare the next one. */
+  async function aged() {
+    const harness = setup()
+    const old = await harness.connect()
+    await pass(200_000)
+    expect(harness.sockets).toHaveLength(2)
+    const next = harness.sockets[1]
+    const statesBefore = harness.states.length
+    return { ...harness, old, next, isUnnoticed: () => harness.states.length === statesBefore }
+  }
+
+  it('moves on to a new connection without a change of the status', async () => {
+    const { connection, old, next, sockets, lost, received, isUnnoticed } = await aged()
+    next.open()
+    expect(next.sent).toEqual(['hello 2'])
+    next.receive('accepted')
+    next.receive('news')
+    old.receive('last words')
+    old.drop(4002)
+    expect(received.slice(-3)).toEqual(['accepted', 'news', 'late last words'])
+    void connection.request('a', 'do a')
+    expect(next.sent).toContain('do a')
+    expect(old.sent).not.toContain('do a')
+    await pass(199_000)
+    expect(sockets).toHaveLength(2)
+    expect(isUnnoticed()).toBe(true)
+    expect(lost).not.toHaveBeenCalled()
+  })
+
+  it('comes earlier for some, at any moment, so that clients do not stay in step', async () => {
+    const { connect, sockets } = setup({ random: () => 0.25 })
+    await connect()
+    await pass(162_499)
+    expect(sockets).toHaveLength(1)
+    await pass(1)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('waits for the answer when the old connection is closed before it arrives', async () => {
+    const { connection, old, next, lost, isUnnoticed } = await aged()
+    const early = connection.request('a', 'do a')
+    next.open()
+    old.drop(4002)
+    const late = connection.request('b', 'do b')
+    await pass(9_000)
+    expect(isUnnoticed()).toBe(true)
+    expect(next.sent).toEqual(['hello 2'])
+    next.receive('accepted')
+    expect(next.sent).toEqual(['hello 2', 'do a', 'do b', 'ping'])
+    next.receive('ack a')
+    next.receive('ack b')
+    expect(await early).toEqual({ ok: true, ack: 'ack a' })
+    expect(await late).toEqual({ ok: true, ack: 'ack b' })
+    await pass(60_000)
+    expect(isUnnoticed()).toBe(true)
+    expect(lost).not.toHaveBeenCalled()
+  })
+
+  it('waits for it whatever happens on the page, and starts nothing else', async () => {
+    const { connection, old, next, sockets, lost, isUnnoticed } = await aged()
+    // The new connection has been slow to open, so the time for another attempt is near.
+    await pass(15_000)
+    next.open()
+    old.readyState = WebSocket.CLOSING
+    connection.wake('visible')
+    old.drop(4002)
+    connection.wake('visible')
+    await pass(9_000)
+    expect(next.isOpen).toBe(true)
+    next.receive('accepted')
+    await pass(60_000)
+    expect(sockets).toHaveLength(2)
+    expect(isUnnoticed()).toBe(true)
+    expect(lost).not.toHaveBeenCalled()
+  })
+
+  it('counts the age from the beginning of the socket', async () => {
+    const { connection, sockets } = setup()
+    connection.connect()
+    await pass(9_000)
+    sockets[0].open()
+    await pass(9_000)
+    sockets[0].receive('snapshot')
+    await pass(200_000 - 18_000 - 1)
+    expect(sockets).toHaveLength(1)
+    await pass(1)
+    expect(sockets).toHaveLength(2)
+
+    await pass(9_000)
+    sockets[1].open()
+    await pass(9_000)
+    sockets[1].receive('accepted')
+    await pass(200_000 - 18_000 - 1)
+    expect(sockets).toHaveLength(2)
+    await pass(1)
+    expect(sockets).toHaveLength(3)
+  })
+
+  it('connects anew without a pause when that answer does not come within 10 s', async () => {
+    const { connection, old, next, sockets, state, sync } = await aged()
+    next.open()
+    old.drop(4002)
+    await pass(5_000)
+    const reply = connection.request('a', 'do a')
+    await pass(4_999)
+    expect(state().status).toBe('synced')
+    await pass(1)
+    expect(state()).toEqual({ status: 'connecting', attempt: 0, retryAt: null })
+    expect(next.readyState).toBe(WebSocket.CLOSED)
+    expect(sockets).toHaveLength(3)
+    const third = await sync()
+    expect(third.sent).toContain('do a')
+    third.receive('ack a')
+    expect(await reply).toEqual({ ok: true, ack: 'ack a' })
+  })
+
+  it('does not wait twice for it in a page whose timers run late', async () => {
+    const { old, next, sockets, state } = await aged()
+    next.open()
+    old.drop(4002)
+    freeze(60_000)
+    await runNextTimer()
+    expect(state().status).toBe('connecting')
+    expect(sockets).toHaveLength(3)
+  })
+
+  it('repeats what the old connection left unanswered', async () => {
+    const { connection, next } = await aged()
+    const move = connection.request('a', 'do a')
+    const leave = connection.request('b', 'do b', { survivesReconnect: false })
+    next.open()
+    next.receive('accepted')
+    expect(await leave).toEqual({ ok: false, code: 'TIMEOUT' })
+    expect(next.sent).toEqual(['hello 2', 'do a', 'ping'])
+    next.receive('ack a')
+    expect(await move).toEqual({ ok: true, ack: 'ack a' })
+  })
+
+  it('keeps the old connection when the new one fails, and tries again', async () => {
+    const { old, next, sockets, lost, isUnnoticed } = await aged()
+    next.open()
+    next.drop(4001)
+    await pass(20_000)
+    expect(sockets).toHaveLength(3)
+    sockets[2].drop()
+    await pass(20_000)
+    expect(sockets).toHaveLength(4)
+    expect(old.isOpen).toBe(true)
+    expect(isUnnoticed()).toBe(true)
+    expect(lost).not.toHaveBeenCalled()
+  })
+
+  it('replaces a new connection that hangs', async () => {
+    const { next, sockets, isUnnoticed } = await aged()
+    await pass(20_000)
+    expect(next.readyState).toBe(WebSocket.CLOSED)
+    expect(sockets).toHaveLength(3)
+    expect(isUnnoticed()).toBe(true)
+  })
+
+  it('does not wait for a pause between requests', async () => {
+    const { connection, connect, sockets } = setup()
+    const socket = await connect()
+    for (let second = 1; second <= 201; second++) {
+      void connection.request(`id${second}`, `do ${second}`)
+      await pass(500)
+      socket.receive(`ack id${second}`)
+      await pass(500)
+    }
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('reports that another tab has taken over', async () => {
+    const { old, next, lost } = await aged()
+    next.open()
+    old.drop(4002)
+    next.drop(4002)
+    expect(lost).toHaveBeenCalledExactlyOnceWith(4002)
+
+    const later = await aged()
+    later.next.open()
+    later.next.receive('accepted')
+    later.next.drop(4002)
+    expect(later.lost).toHaveBeenCalledExactlyOnceWith(4002)
+  })
+
+  it('does not take a new connection that broke before the answer for another tab', async () => {
+    const { old, next, sockets, lost, state } = await aged()
+    next.open()
+    next.drop()
+    expect(state().status).toBe('synced')
+    old.drop(4002)
+    expect(lost).toHaveBeenCalledExactlyOnceWith(null)
+    await pass(500)
+    expect(sockets).toHaveLength(3)
+  })
+
+  it('takes a connection that breaks in the meantime for lost', async () => {
+    const { old, next, lost, state } = await aged()
+    next.open()
+    old.drop()
+    expect(lost).toHaveBeenCalledExactlyOnceWith(1006)
+    expect(state().status).toBe('waiting')
+    expect(next.readyState).toBe(WebSocket.CLOSED)
+  })
+
+  it('leaves nothing behind after stop()', async () => {
+    const { connection, old, next } = await aged()
+    next.open()
+    next.receive('accepted')
+    connection.stop('REFUSED')
+    expect([old.isOpen, next.isOpen]).toEqual([false, false])
     expect(vi.getTimerCount()).toBe(0)
   })
 })
