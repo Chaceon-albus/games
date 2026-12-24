@@ -32,6 +32,9 @@ go.work.sum
 .env.*.local
 .dev.vars*
 
+# The proxy in front of an installation, with its addresses
+/vercel/
+
 # Node and Cloudflare Workers
 node_modules/
 dist/
