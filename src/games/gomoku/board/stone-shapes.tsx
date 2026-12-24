@@ -18,30 +18,9 @@ export const SOFT: Stops = [
 ]
 
 /**
- * How the light is reflected. There is little that is brighter than a white stone, so on white the
- * reflection is smaller and has an outline. Otherwise the stone would look dull.
- */
-const SHEEN: Record<StoneColor, { size: string; stops: Stops }> = {
-  black: { size: '0.36 0.21', stops: SOFT },
-  white: {
-    size: '0.3 0.17',
-    stops: [
-      [0, 1],
-      [0.3, 0.97],
-      [0.45, 0.88],
-      [0.6, 0.67],
-      [0.74, 0.37],
-      [0.86, 0.13],
-      [0.94, 0.03],
-      [1, 0]
-    ]
-  }
-}
-
-/**
  * The shapes that the stones of one drawing refer to by their colour, so that each stone is a
- * single element. They are polished and curved like a lens, in light from the upper left. One unit
- * is one cell.
+ * single element. They are curved like a lens and have a satin finish, in light from the upper left.
+ * One unit is one cell.
  */
 export const StoneShapes = memo(function StoneShapes({ id }: { id: string }) {
   const paint = (name: string) => `url(#${id}${name})`
@@ -89,9 +68,9 @@ export const StoneShapes = memo(function StoneShapes({ id }: { id: string }) {
             cx={0}
             cy={0}
             r={1}
-            gradientTransform={`translate(0.35 0.285) rotate(-34) scale(${SHEEN[color].size})`}
+            gradientTransform="translate(0.35 0.285) rotate(-34) scale(0.36 0.21)"
             color={`var(--stone-${color}-sheen)`}
-            stops={SHEEN[color].stops}
+            stops={SOFT}
           />
           <g id={`${id}${color}`}>
             <circle cx={0.05} cy={0.09} r={0.56} fill={paint('cast')} />
