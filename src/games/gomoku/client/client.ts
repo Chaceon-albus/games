@@ -857,8 +857,9 @@ class Client implements GomokuClient {
         this.#halt('replaced', 'NOT_CONNECTED')
         break
       case CLOSE.LEFT_ROOM.code:
+      case CLOSE.ROOM_IDLE.code:
         if (this.#target.target === 'room') {
-          this.#settleInLobby(null)
+          this.#settleInLobby(closeCode === CLOSE.ROOM_IDLE.code ? 'ROOM_IDLE' : null)
           this.#connection.connect()
         }
         break

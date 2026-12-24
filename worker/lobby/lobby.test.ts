@@ -583,8 +583,11 @@ describe('sessions', () => {
     expect(await player.verify()).toMatchObject({ valid: true })
   })
 
+  // Only a match keeps players in a room for that long.
   it('last as long as the player is in a room, and a week longer', async () => {
-    const { players, sockets } = await openRoom(['甲'])
+    const table = await openRoom(['甲', '乙'])
+    const { players, sockets } = table
+    await startMatch(table)
     await vi.waitFor(async () => {
       expect(await visitOf(players[0]!)).toMatchObject({ state: 'confirmed' })
     })
@@ -596,7 +599,9 @@ describe('sessions', () => {
   })
 
   it('still grant everything to a player who has been in a room for weeks', async () => {
-    const { roomId, players, sockets } = await openRoom(['甲'])
+    const table = await openRoom(['甲', '乙'])
+    const { roomId, players, sockets } = table
+    await startMatch(table)
     advance(2 * SESSION_TTL_MS)
     const again = await players[0]!.enterRoom(roomId)
     expect(await sockets[0]!.untilClosed()).toEqual(CLOSE.SESSION_REPLACED)
@@ -843,9 +848,11 @@ describe('room reports', () => {
 
 describe('a room that has gone silent', () => {
   it('looks after itself again once the lobby asks', async () => {
-    const { roomId, players } = await openRoom(['甲'])
+    const table = await openRoom(['甲', '乙'])
+    const { roomId, players } = table
+    await startMatch(table)
     await vi.waitFor(async () => {
-      expect(await visitOf(players[0]!)).toMatchObject({ state: 'confirmed' })
+      expect(await visitOf(players[1]!)).toMatchObject({ state: 'confirmed' })
     })
     await runInDurableObject(roomStub(roomId), (_, { storage }) => storage.deleteAlarm())
     await evictDurableObject(roomStub(roomId), { webSockets: 'close' })
@@ -900,14 +907,14 @@ describe('a room that has gone silent', () => {
 
   it('is left alone as long as it reports', async () => {
     const reports = watchReports()
+    const untilReported = (status: string) =>
+      vi.waitFor(() => expect(reports.mock.lastCall![0].summary.status).toBe(status))
     const table = await openRoom(['甲', '乙'])
+    await startMatch(table)
+    await untilReported('playing')
     advance(ROOM_CHECK_IN_INTERVAL_MS - 1)
-    expect(await table.sockets[0]!.request('toggle_ready', { ready: true })).toBe('ok')
-    expect(await table.sockets[1]!.request('toggle_ready', { ready: true })).toBe('ok')
-    await settle(table.sockets)
-    await vi.waitFor(() => {
-      expect(reports.mock.lastCall![0].summary.status).toBe('playing')
-    })
+    expect(await table.sockets[0]!.act('resign')).toBe('ok')
+    await untilReported('waiting')
     advance(1)
     const unblock = blockRooms()
     const errors = captureErrors()

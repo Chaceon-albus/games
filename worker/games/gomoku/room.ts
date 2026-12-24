@@ -35,6 +35,7 @@ import {
   isReportPending,
   parseDocument,
   requestReport,
+  waitsUntil,
   type MemberRequest,
   type RoomDocument
 } from './document'
@@ -186,7 +187,9 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
 
     // Clients change their socket every few minutes, and that looks the same to everybody else.
     const isUnnoticed = member?.offlineUntil === null
-    const next = isUnnoticed ? { ...room, game: change.state } : advance(room, change.state)
+    const next = isUnnoticed
+      ? { ...room, game: change.state }
+      : advance(room, change.state, Date.now())
     this.save({ ...next, nextGeneration: generation + 1 })
     // A player acts through one socket at a time, whichever visit an older one belongs to.
     const superseded = this.openSockets().filter(socket => socket.connection.playerId === playerId)
@@ -371,6 +374,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
    */
   protected override checkState(): void {
     if (!this.room) return
+    if (this.room.waitingSince === undefined) this.save({ ...this.room, waitingSince: Date.now() })
     this.dropLostConnections()
     this.clock.check()
     this.reportSoon()
@@ -381,6 +385,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     super.prepare()
     if (!this.room) return
     const now = Date.now()
+    if (waitsUntil(this.room) <= now) return this.closeIdleRoom()
     const expired = membersOf(this.room.game).filter(
       ({ offlineUntil }) => offlineUntil !== null && offlineUntil <= now
     )
@@ -396,9 +401,12 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
   override alarm(): Promise<void> {
     return this.clock.handle(async () => {
       this.prepare()
-      this.closeSilentSockets()
-      // Last, because it throws if an end can still not be saved. Then the alarm comes back soon.
-      if (this.room) this.dropLostConnections()
+      // In a room that has closed, even a silent socket is still to hear why.
+      if (this.room && !isClosed(this.room)) {
+        this.closeSilentSockets()
+        // Last, because it throws if an end can still not be saved. Then the alarm comes back soon.
+        this.dropLostConnections()
+      }
       await this.flushReport()
     })
   }
@@ -408,7 +416,8 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     const { game } = this.room
     const deadlines = membersOf(game).map(member => member.offlineUntil ?? Infinity)
     const retryAt = isReportPending(this.room) ? this.reportRetryAt : null
-    return Math.min(this.nextAuditAt(game, Date.now()), retryAt ?? Infinity, ...deadlines)
+    deadlines.push(this.nextAuditAt(game, Date.now()), waitsUntil(this.room), retryAt ?? Infinity)
+    return Math.min(...deadlines)
   }
 
   /** During a match, the time at which the quieter player may have been silent for too long. */
@@ -442,6 +451,19 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
   private startGracePeriod(playerIds: string[]): void {
     const offlineUntil = Date.now() + DISCONNECT_GRACE_MS
     this.commit(disconnectMembers(this.room!.game, playerIds, offlineUntil))
+  }
+
+  /** Sends everybody away, because no match has begun for too long. */
+  private closeIdleRoom(): void {
+    const { game } = this.room!
+    const sockets = this.currentSockets()
+    const playerIds = membersOf(game).map(({ playerId }) => playerId)
+    this.commit(removeMembers(game, playerIds, 'left'))
+    // The clients will ask the lobby where they belong, so the lobby should know first.
+    const closing = this.flushReport().then(() => {
+      for (const { ws } of sockets) this.disconnect(ws, CLOSE.ROOM_IDLE)
+    })
+    this.ctx.waitUntil(closing)
   }
 
   /**
@@ -549,7 +571,7 @@ export class GomokuRoom extends SocketObject<RoomConnection, RoomClientFrame> {
     change: Change,
     { room = this.room!, request }: { room?: RoomDocument; request?: MemberRequest } = {}
   ): void {
-    const next = advance(room, change.state)
+    const next = advance(room, change.state, Date.now())
     this.save(request ? complete(next, request) : next)
     this.announce(change.events)
     this.reportSoon()

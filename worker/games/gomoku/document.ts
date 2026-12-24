@@ -1,4 +1,4 @@
-import { COMPLETED_REQUESTS_KEPT } from '@shared/gomoku/limits'
+import { COMPLETED_REQUESTS_KEPT, ROOM_WAITING_LIMIT_MS } from '@shared/gomoku/limits'
 import type { RoomAction, RoomConfig } from '@shared/gomoku/protocol'
 import type { RoomReport, RoomSummary } from '../../contract'
 import { createGame, isEmpty, isPlaying, membersOf, type GameState } from './rules'
@@ -24,6 +24,8 @@ export interface RoomDocument {
   readonly revision: number
   /** The revision of the last change to the match itself, as opposed to presence or settings. */
   readonly matchRevision: number
+  /** Since when it waits for the next match. Missing if a release without a limit has stored it. */
+  readonly waitingSince?: number
   readonly nextGeneration: number
   /** The last successful requests by membershipId, oldest first. */
   readonly completed: Readonly<Record<string, readonly CompletedRequest[]>>
@@ -69,7 +71,7 @@ export function parseDocument(json: string): RoomDocument {
 }
 
 /** The document after a change of the game state. */
-export function advance(room: RoomDocument, game: GameState): RoomDocument {
+export function advance(room: RoomDocument, game: GameState, now: number): RoomDocument {
   const revision = room.revision + 1
   const completed: Record<string, readonly CompletedRequest[]> = {}
   for (const { membershipId } of membersOf(game)) {
@@ -81,6 +83,7 @@ export function advance(room: RoomDocument, game: GameState): RoomDocument {
     game,
     revision,
     matchRevision: game.match === room.game.match ? room.matchRevision : revision,
+    waitingSince: isNewWait(room.game, game) ? now : room.waitingSince,
     completed
   }
   if (publicFacts(next) === publicFacts(room)) return next
@@ -89,6 +92,22 @@ export function advance(room: RoomDocument, game: GameState): RoomDocument {
     next,
     membershipIds(room).filter(id => !remaining.has(id))
   )
+}
+
+/**
+ * Whether everybody has the full time again until the next match: one has just been played, or
+ * somebody has come to the table who was not there before.
+ */
+function isNewWait(before: GameState, after: GameState): boolean {
+  const seated = ({ host, opponent }: GameState) => [host?.membershipId, opponent?.membershipId]
+  const known = seated(before)
+  return isPlaying(before) || seated(after).some(id => id !== undefined && !known.includes(id))
+}
+
+/** When the room closes because no match has begun. Infinity while one is running. */
+export function waitsUntil({ game, waitingSince }: RoomDocument): number {
+  if (isPlaying(game) || isEmpty(game)) return Infinity
+  return (waitingSince ?? Infinity) + ROOM_WAITING_LIMIT_MS
 }
 
 /**

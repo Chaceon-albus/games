@@ -88,6 +88,15 @@ export function failWrite(sample: DurableObjectStorage, matches: Write, times = 
   return fault
 }
 
+/**
+ * From now on every socket seems to have just sent a heartbeat. Browsers do keep sending them, but the
+ * runtime notes their time by the real clock. The state of any object will do as the sample.
+ */
+export function keepHeartbeats(sample: DurableObjectState): void {
+  const state = Object.getPrototypeOf(sample) as DurableObjectState
+  vi.spyOn(state, 'getWebSocketAutoResponseTimestamp').mockImplementation(() => new Date())
+}
+
 /** No report arrives until the returned function is called. */
 export function blockReports(): () => void {
   const spy = vi.spyOn(GomokuLobby.prototype, 'reportRoom').mockImplementation(() => {

@@ -1,11 +1,15 @@
-import { screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inRoom, waitingRoom } from '@/test/fake-gomoku-client'
 import { renderGomoku } from '@/test/render-gomoku'
 import type { GomokuEvent } from './client/types'
 import * as sound from './sound'
 
 describe('useGameNotices', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it.each<[GomokuEvent, string]>([
     [{ type: 'match_voided' }, '有玩家离开，本局作废'],
     [{ type: 'retract_answered', agreed: true }, '对方同意了悔棋'],
@@ -19,6 +23,21 @@ describe('useGameNotices', () => {
     const { emit } = renderGomoku(inRoom(waitingRoom()))
     emit(event)
     expect(await screen.findByText(text)).toBeInTheDocument()
+  })
+
+  it('tells players who have walked away why their room is gone once they are back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const notice = () => screen.queryByText('长时间没有开始对局，房间已关闭')
+    const { emit, user } = renderGomoku(inRoom(waitingRoom()))
+    emit({ type: 'room_lost', code: 'ROOM_IDLE' })
+    await pass(3_600_000)
+    expect(notice()).toBeInTheDocument()
+    await user.keyboard('{Tab}')
+    await pass(2_500)
+    expect(notice()).toBeInTheDocument()
+    await pass(1_500)
+    expect(notice()).not.toBeInTheDocument()
   })
 
   it('plays a sound for the stones of others only', () => {

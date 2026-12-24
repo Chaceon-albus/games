@@ -43,8 +43,9 @@ export interface GomokuState {
 
 // CANCELLED: leaveRoom() has called off this createRoom() or joinRoom(), nothing went wrong.
 // AWAY: the place in the room was given up because the page was in the background for too long.
+// ROOM_IDLE: the room has closed because no match had begun in it for too long.
 export type ClientErrorCode =
-  ErrorCode | 'TIMEOUT' | 'NOT_CONNECTED' | 'NETWORK_ERROR' | 'CANCELLED' | 'AWAY'
+  ErrorCode | 'TIMEOUT' | 'NOT_CONNECTED' | 'NETWORK_ERROR' | 'CANCELLED' | 'AWAY' | 'ROOM_IDLE'
 export type ActionResult = { ok: true } | { ok: false; code: ClientErrorCode }
 
 // One-shot events for sounds, toasts and motion. Never emitted while restoring a snapshot.

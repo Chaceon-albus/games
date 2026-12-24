@@ -98,6 +98,7 @@ export const CLOSE = {
   ROOM_UNAVAILABLE: { code: 4004, reason: 'room_unavailable' },
   PROTOCOL_MISMATCH: { code: 4005, reason: 'protocol_mismatch' },
   SESSION_REVOKED: { code: 4006, reason: 'session_revoked' },
+  ROOM_IDLE: { code: 4007, reason: 'room_idle' },
   POLICY_VIOLATION: { code: 4008, reason: 'policy_violation' }
 } as const
 export type CloseCode = (typeof CLOSE)[keyof typeof CLOSE]['code']

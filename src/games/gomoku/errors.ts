@@ -28,7 +28,8 @@ const MESSAGES: Record<ClientErrorCode, string> = {
   NOT_CONNECTED: '连接尚未恢复，请稍后再试',
   NETWORK_ERROR: '无法连接服务器，请检查网络',
   CANCELLED: '操作已取消',
-  AWAY: '页面在后台停留太久，已离开房间'
+  AWAY: '页面在后台停留太久，已离开房间',
+  ROOM_IDLE: '长时间没有开始对局，房间已关闭'
 }
 
 export function errorMessage(code: ClientErrorCode): string {

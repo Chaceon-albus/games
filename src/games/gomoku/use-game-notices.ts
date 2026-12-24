@@ -11,8 +11,27 @@ export function useGameNotices(): void {
     if (event.type === 'stone_placed' && !event.bySelf) playStoneSound()
 
     const text = describeEvent(event)
-    if (text) toast(text)
+    if (!text) return
+    // This happens to players who have left the page open and walked away.
+    if (event.type === 'room_lost' && event.code === 'ROOM_IDLE') showUntilSeen(text)
+    else toast(text)
   })
+}
+
+/** Stays until the player does something, and from then on for as long as any other notice. */
+function showUntilSeen(text: string): void {
+  const id = toast(text, { duration: Infinity })
+  const waiting = new AbortController()
+  for (const type of ['pointerdown', 'keydown']) {
+    window.addEventListener(
+      type,
+      () => {
+        waiting.abort()
+        toast(text, { id, duration: undefined })
+      },
+      { signal: waiting.signal }
+    )
+  }
 }
 
 function describeEvent(event: GomokuEvent): string | null {

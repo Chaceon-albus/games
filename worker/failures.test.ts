@@ -7,9 +7,10 @@ import {
   RESERVATION_TTL_MS,
   ROOM_ACTION_INTERVAL_MS,
   ROOM_CHECK_IN_INTERVAL_MS,
+  ROOM_WAITING_LIMIT_MS,
   WAITING_AUDIT_INTERVAL_MS
 } from '@shared/gomoku/limits'
-import { DEFAULT_ROOM_CONFIG, type RequestAction } from '@shared/gomoku/protocol'
+import { CLOSE, DEFAULT_ROOM_CONFIG, type RequestAction } from '@shared/gomoku/protocol'
 import {
   evictDurableObject,
   reset,
@@ -22,7 +23,7 @@ import type { RoomDocument } from './games/gomoku/document'
 import type { GomokuRoom } from './games/gomoku/room'
 import { isPlaying, membersOf } from './games/gomoku/rules'
 import type { GomokuLobby } from './lobby/lobby'
-import { captureErrors, failWrite, forceRoomCode } from './test/faults'
+import { captureErrors, failWrite, forceRoomCode, keepHeartbeats } from './test/faults'
 import { lobbyStub, newRequestId, Player, roomStub, type TestSocket } from './test/players'
 
 const ROOM = '424242'
@@ -169,6 +170,12 @@ class Client {
     await socket.untilClosed()
   }
 
+  /** The room has sent everybody away. */
+  async beSentAway(): Promise<void> {
+    expect(await this.room!.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+    this.room = null
+  }
+
   place(row: number, col: number): Promise<void> {
     return this.request('room', 'place_stone', ({ state }) => {
       return { matchId: state.matchId, expectedRevision: state.revision, row, col }
@@ -264,9 +271,7 @@ async function playWithFailure(failing: number, isForgotten: boolean): Promise<s
   const stranger = await Player.register('路人')
   let writes = 0
   const fault = await runInDurableObject(lobbyStub(), (_, ctx) => {
-    // Browsers keep sending heartbeats, but the runtime notes their time by the real clock.
-    const state = Object.getPrototypeOf(ctx) as DurableObjectState
-    vi.spyOn(state, 'getWebSocketAutoResponseTimestamp').mockImplementation(() => new Date())
+    keepHeartbeats(ctx)
     return failWrite(ctx.storage, () => ++writes === failing)
   })
 
@@ -309,6 +314,15 @@ async function playWithFailure(failing: number, isForgotten: boolean): Promise<s
     () => b().enter(),
     () => b().loseRoom(),
     () => passTime(DISCONNECT_GRACE_MS + ROOM_ACTION_INTERVAL_MS),
+    () => b().reserve(),
+    () => b().enter(),
+    // Both are there, but no match begins.
+    async () => {
+      await passTime(ROOM_WAITING_LIMIT_MS + PEER_RETRY_DELAY_MS)
+      for (const client of clients) await client.beSentAway()
+    },
+    () => a().create(),
+    () => a().enter(),
     () => b().reserve(),
     () => b().enter(),
     () => b().signOut(),

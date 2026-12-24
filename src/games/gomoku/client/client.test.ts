@@ -1018,16 +1018,19 @@ describe('leaving a room', () => {
     expect(events).toEqual([])
   })
 
-  it('is done when the server closes with 4003, even without a reply', async () => {
-    const { client, state, events } = await inRoom()
-    const leaving = track(client.leaveRoom())
-    server.session!.roomId = null
-    server.socket.drop(4003)
-    await serveLobby()
-    expect(leaving.result).toEqual(OK)
-    expect(state().phase).toBe('lobby')
-    expect(events).toEqual([])
-  })
+  it.each([4003, 4007])(
+    'is done when the server closes with %i, even without a reply',
+    async code => {
+      const { client, state, events } = await inRoom()
+      const leaving = track(client.leaveRoom())
+      server.session!.roomId = null
+      server.socket.drop(code)
+      await serveLobby()
+      expect(leaving.result).toEqual(OK)
+      expect(state().phase).toBe('lobby')
+      expect(events).toEqual([])
+    }
+  )
 
   it.each([
     ['the room had carried it out', 'NOT_ROOM_MEMBER'],
@@ -1337,6 +1340,20 @@ describe('losing the connection in a room', () => {
     expect(events).toEqual([{ type: 'room_lost', code: null }])
   })
 
+  it('goes to the lobby when the room closes for want of a match, and explains it', async () => {
+    const { client, state, events } = await inRoom(waiting())
+    server.calls.length = 0
+    const ready = track(client.setReady(true))
+    server.session!.roomId = null
+    server.socket.drop(4007)
+    await serveLobby()
+    expect(ready.result).toEqual(failed('TIMEOUT'))
+    expect(state()).toMatchObject({ phase: 'lobby', room: null, connection: { status: 'synced' } })
+    expect(server.calls).toEqual(['ticket'])
+    expect(sentActions()).toEqual(['toggle_ready'])
+    expect(events).toEqual([{ type: 'room_lost', code: 'ROOM_IDLE' }])
+  })
+
   it('verifies after 4001, with growing delays', async () => {
     const { state } = await inRoom()
     server.calls.length = 0
@@ -1578,6 +1595,27 @@ describe('renewing the connection', () => {
     await serveLobby(HONG)
     expect(actions()).toEqual([])
   })
+
+  it.each(['the old connection', 'the new one'])(
+    'is over when the room closes meanwhile and %s hears of it first',
+    async first => {
+      const { state, events } = await inRoom(waiting())
+      const old = server.socket
+      await pass(CONNECTION_RENEWAL_MS)
+      const next = server.socket
+      next.open()
+      server.session!.roomId = null
+      if (first === 'the new one') {
+        push('error_message', { code: 'NOT_ROOM_MEMBER', message: '' })
+        next.drop(4004)
+      }
+      old.drop(4007)
+      await serveLobby()
+      expect(state()).toMatchObject({ phase: 'lobby', connection: { status: 'synced' } })
+      expect(server.sockets.map(socket => socket.isOpen)).toEqual([false, false, true])
+      expect(events).toEqual([{ type: 'room_lost', code: 'ROOM_IDLE' }])
+    }
+  )
 
   it('leaves the session to another tab that uses it now', async () => {
     const { state } = await inRoom()

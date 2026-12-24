@@ -7,6 +7,7 @@ import {
   RESERVATION_TTL_MS,
   RETRACT_COOLDOWN_MS,
   ROOM_ACTION_INTERVAL_MS,
+  ROOM_WAITING_LIMIT_MS,
   SLOW_CHAT_PACE,
   SOCKET_SILENCE_TIMEOUT_MS,
   WAITING_AUDIT_INTERVAL_MS
@@ -27,6 +28,7 @@ import {
   forceRoomCode,
   holdNextRedemption,
   holdNextReport,
+  keepHeartbeats,
   loseNextReportAnswer,
   watchReports
 } from '../../test/faults'
@@ -560,6 +562,132 @@ describe('leaving', () => {
     await runRoomAlarm(roomId)
     expect(await hasStorage(roomId)).toBe(false)
     expect(await players[0]!.roomId()).toBeNull()
+  })
+})
+
+describe('a room in which no match begins', () => {
+  /** Lets time pass, with heartbeats from every page, and with every alarm of the room when it is due. */
+  async function wait(roomId: string, ms: number): Promise<void> {
+    await runInDurableObject(roomStub(roomId), (_, ctx) => keepHeartbeats(ctx))
+    const end = Date.now() + ms
+    for (;;) {
+      const next = await alarmTime(roomId)
+      if (next === null || next > end) return void vi.setSystemTime(end)
+      vi.setSystemTime(next)
+      await runRoomAlarm(roomId)
+    }
+  }
+
+  it('closes after half an hour, although a player is ready', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲', '乙', '丙'])
+    expect(await sockets[1]!.request('toggle_ready', { ready: true })).toBe('ok')
+    await wait(roomId, ROOM_WAITING_LIMIT_MS - 1)
+    expect(sockets.map(socket => socket.closed)).toEqual([null, null, null])
+    // Nobody has to be awake for it.
+    await evictDurableObject(roomStub(roomId))
+    await wait(roomId, 1)
+    for (const [index, socket] of sockets.entries()) {
+      expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+      expect(await players[index]!.roomId()).toBeNull()
+    }
+    expect(await hasStorage(roomId)).toBe(false)
+  })
+
+  it('starts anew when somebody comes to the table, but not with anything else', async () => {
+    const { roomId, players, sockets } = await openRoom(['甲'])
+    await wait(roomId, ROOM_WAITING_LIMIT_MS - 1)
+    const opponent = await (await Player.register('乙')).join(roomId)
+    await wait(roomId, ROOM_WAITING_LIMIT_MS - 1)
+    expect(opponent.closed).toBeNull()
+
+    expect(await opponent.request('toggle_ready', { ready: true })).toBe('ok')
+    expect(await opponent.request('send_chat', { text: '开始吗' })).toBe('ok')
+    expect(await sockets[0]!.request('configure_room', { config: { disableChat: true } })).toBe(
+      'ok'
+    )
+    const renewed = await players[0]!.enterRoom(roomId)
+    const spectator = await (await Player.register('丙')).join(roomId)
+    await wait(roomId, 1)
+    for (const socket of [opponent, renewed, spectator]) {
+      expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+    }
+  })
+
+  it('starts anew after a match, and never closes during one', async () => {
+    const table = await openRoom(['甲', '乙'])
+    const [host, opponent] = table.sockets
+    await wait(table.roomId, ROOM_WAITING_LIMIT_MS - 1)
+    await startMatch(table)
+    await wait(table.roomId, 2 * ROOM_WAITING_LIMIT_MS)
+    expect(await opponent!.act('resign')).toBe('ok')
+    await wait(table.roomId, ROOM_WAITING_LIMIT_MS - 1)
+    expect(host!.closed).toBeNull()
+    await wait(table.roomId, 1)
+    expect(await host!.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+  })
+
+  it('does not begin one after its time either, however late the alarm is', async () => {
+    const { players, sockets } = await openRoom(['甲', '乙'])
+    const [host, opponent] = sockets
+    expect(await host!.request('toggle_ready', { ready: true })).toBe('ok')
+    advance(ROOM_WAITING_LIMIT_MS)
+    const report = holdNextReport()
+    const tooLate = opponent!.post('toggle_ready', { ready: true })
+    await report.untilHeld()
+    // Whoever is sent away asks the lobby at once, so it has to know by then.
+    expect(await players[0]!.roomId()).toBeNull()
+    expect([host!.closed, opponent!.closed]).toEqual([null, null])
+    report.release()
+    for (const socket of sockets) {
+      expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+      expect(socket.state).toMatchObject({ status: 'waiting', opponent: { isReady: false } })
+    }
+    expect(opponent!.outcomes(tooLate)).toEqual([])
+  })
+
+  it('closes for silent pages as well, and before anybody else gets a seat', async () => {
+    const { roomId, sockets } = await openRoom(['甲', '乙', '丙'], { autoJoinSpectator: true })
+    const [host, opponent, spectator] = sockets
+    advance(ROOM_WAITING_LIMIT_MS - DISCONNECT_GRACE_MS / 2)
+    opponent!.close()
+    await untilOffline(host!, 'opponent')
+    advance(DISCONNECT_GRACE_MS)
+    await runRoomAlarm(roomId)
+    for (const socket of [host!, spectator!]) {
+      expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+    }
+    expect(spectator!.state.self.role).toBe('spectator')
+  })
+
+  it('closes after the full time if a release without this rule has opened it', async () => {
+    const { roomId, sockets } = await openRoom(['甲', '乙'])
+    // The answer to a report is saved as well.
+    await vi.waitFor(async () => {
+      const { report } = JSON.parse(await storedDocument(roomId)) as RoomDocument
+      expect(report.acknowledged).toBe(report.sequence)
+    })
+    await runInDurableObject(roomStub(roomId), (_, { storage }) => {
+      storage.sql.exec("UPDATE room SET document = json_remove(document, '$.waitingSince')")
+    })
+    await evictDurableObject(roomStub(roomId))
+    // The next audit is the first event for this release.
+    await wait(roomId, WAITING_AUDIT_INTERVAL_MS + ROOM_WAITING_LIMIT_MS - 1)
+    expect(sockets.map(socket => socket.closed)).toEqual([null, null])
+    await wait(roomId, 1)
+    for (const socket of sockets) expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+  })
+
+  it('closes while the lobby is out of reach, which hears of it later', async () => {
+    captureErrors()
+    const { roomId, players, sockets } = await openRoom(['甲', '乙'])
+    const unblock = blockReports()
+    await wait(roomId, ROOM_WAITING_LIMIT_MS)
+    for (const socket of sockets) expect(await socket.untilClosed()).toEqual(CLOSE.ROOM_IDLE)
+    expect(await players[0]!.roomId()).toBe(roomId)
+    unblock()
+    await wait(roomId, PEER_RETRY_DELAY_MS)
+    expect(await players[0]!.roomId()).toBeNull()
+    expect(await hasStorage(roomId)).toBe(false)
   })
 })
 
