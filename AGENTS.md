@@ -30,7 +30,7 @@ There is no database besides the storage of the Durable Objects. Chat is never s
 
 - Keep changes focused. Do not reformat or rewrite unrelated files.
 - Preserve unrelated local and untracked work. Inspect `git status` and the relevant diff before finishing.
-- Do not commit secrets or a real `.env` file. The Worker needs no secrets. Should that change, declare them with `bindings.secret()` in `cloudflare.config.ts`, store their values with `cf workers secrets` and keep local values in `.dev.vars`, which Git ignores.
+- Do not commit secrets or a real `.env` file. Declare a secret that the Worker cannot do without with `bindings.secret()` in `cloudflare.config.ts`, store its value with `cf workers secrets` or in the dashboard, and keep a local value in `.dev.vars`, which Git ignores. There is none so far: `ORIGIN_SECRET` is optional. A declared secret makes every release fail where it is not set, so the type of an optional one is in `worker/index.ts` instead.
 - The repository root is one pnpm package with one lockfile. `frontend/lobby/` and `frontend/gomoku/` are separate pnpm projects of the previous application. Run package commands from the package being changed.
 - Change a package's lockfile only when its `package.json` or resolved dependency graph changes.
 - Do not edit or commit generated artifacts such as `node_modules/`, `dist/`, `.cloudflare/`, TypeScript build metadata, generated auto-import declarations, coverage files, or compiled binaries.
@@ -100,7 +100,8 @@ The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines ev
 - Match actions name the `matchId` and the `expectedRevision` they were decided on, so that a late one cannot affect a rematch.
 - JSON field names use the existing camelCase wire format. When changing a field, action, status, route or message type, update the schema, the Worker, the client store and the affected UI in the same change.
 - Raise `PROTOCOL_VERSION` when an open page could not work with the new Worker. `authenticate` and `register` name it, so an outdated page can neither connect nor replace the session of a newer one. Raising it also closes the sockets that a deployment leaves connected. An additional optional field does not need it.
-- Never put session tokens, tickets or their digests in a URL, a log line, an error message or a snapshot. Do not expose membership ids, instance ids or generations to clients.
+- A reverse proxy may stand in front of the Worker. Take the address of a player from `clientAddress` and compare origins with `isSameOrigin`, both in `worker/index.ts`. They believe `X-Forwarded-For` and `X-Forwarded-Host` only if `X-Origin-Secret` equals `ORIGIN_SECRET`, because anybody can send these headers. The names are those of Vercel, and the logs of Cloudflare hide the value of a header whose name contains `secret`, so keep them.
+- Never put session tokens, tickets, their digests or `ORIGIN_SECRET` in a URL, a log line, an error message or a snapshot. Do not expose membership ids, instance ids or generations to clients.
 - The server's `waiting` status covers the idle, ready and ended stages of the client. Review `src/games/gomoku/client/view.ts` before changing status or winner semantics, and take the players of a match from `matchPlayers`, since seats can change after it.
 
 ### Client
@@ -122,7 +123,7 @@ The protocol is a compatibility boundary. `shared/gomoku/protocol.ts` defines ev
 - The mode alone selects the environment: `preview`, or `prod` for production. Workers Builds then deploys to the Worker it is connected to, even if the mode has selected the other one.
 - Deploy through the scripts in `package.json`, never with `cf deploy` itself. Without a mode it builds with `production`, which `cloudflare.config.ts` refuses on purpose, but with `--prebuilt` it publishes whatever was built last.
 - Keep `--durable-objects-code-update-mode immediate` on every deployment, rollbacks included. By default a busy object goes on with the old code for up to five minutes, and then the pages, the Worker, the lobby and the rooms would talk to each other in different versions.
-- Keep `--force` in the deploy scripts. Without it, a build stops when the Worker was last changed through the API, or when its settings in the dashboard differ from this repository. With it, a release replaces variables and bindings that were changed there, so change them in `cloudflare.config.ts` only.
+- Keep `--force` in the deploy scripts. Without it, a build stops when the Worker was last changed through the API, or when its settings in the dashboard differ from this repository. With it, a release replaces variables and bindings that were changed there, so change them in `cloudflare.config.ts` only. Secrets stay as they are.
 - Keep the repository independent of any Cloudflare account. Account and zone ids, `workers.dev` addresses, domains and routes are settings in the Cloudflare dashboard, and so are the branches and commands of Workers Builds. The README lists the settings, never their account-specific values.
 - Workers Builds calls the scripts `typecheck`, `test`, `deploy:preview` and `deploy:production` by name. Renaming one breaks the releases until the settings in the dashboard have changed as well.
 - A push to `preview` or `main` deploys to that environment. Never push there, deploy, roll back or delete a Worker unless the user explicitly requests it.

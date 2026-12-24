@@ -66,10 +66,11 @@ or Firefox, or use a second browser profile.
 | Preview     | `crystal-games-preview` | Pushes to the branch `preview`           |
 | Production  | `crystal-games`         | Pushes to the branch `main`              |
 
-There are no secrets to set. Room sizes, timeouts and text lengths are in `shared/gomoku/limits.ts`.
-Preview and production allow each IP address about 60 API calls and 30 socket connections a minute.
-Raise these limits in `cloudflare.config.ts` if many players share one address, for example at a
-school. Their `namespace` must not be used by another Worker in the same Cloudflare account.
+There are no secrets to set, except [behind a reverse proxy](#behind-a-reverse-proxy). Room sizes,
+timeouts and text lengths are in `shared/gomoku/limits.ts`. Preview and production allow each IP
+address about 60 API calls and 30 socket connections a minute. Raise these limits in
+`cloudflare.config.ts` if many players share one address, for example at a school. Their `namespace`
+must not be used by another Worker in the same Cloudflare account.
 
 ## Deploy
 
@@ -155,10 +156,54 @@ replace the previous application, work through [First release](#first-release) a
    changes of the documentation from interrupting matches, unless a push brings 20 commits or more.
 
 To use your own domain, which has to be active in the same Cloudflare account, add it to
-`crystal-games` in the dashboard, under **Settings > Domains & Routes**. Releases leave it alone as
-long as `cloudflare.config.ts` names no `domains` and no `triggers`. The `workers.dev` address keeps
-working next to it, unless `cloudflare.config.ts` says `workersDev: false` for production. If you
-switch it off in the dashboard instead, the next release brings it back.
+`crystal-games` in the dashboard, under **Settings > Domains & Routes**. If its DNS record is a
+`CNAME`, delete that first, because Cloudflare does not accept a custom domain next to one. Releases
+leave the domain alone as long as `cloudflare.config.ts` names no `domains` and no `triggers`. The
+`workers.dev` address keeps working next to it, unless `cloudflare.config.ts` says
+`workersDev: false` for production. If you switch it off in the dashboard instead, the next release
+brings it back.
+
+### Behind a reverse proxy
+
+Your domain can also stay with a server of your own, whose reverse proxy passes everything on to the
+`workers.dev` address. The Worker then sees the proxy instead of the players: one address for all of
+them, and pages of a host that is not its own. So the proxy has to name the real address and host,
+and to prove with a shared secret that it may.
+
+1. Create the secret:
+
+   ```sh
+   openssl rand -hex 32
+   ```
+
+2. In the Cloudflare dashboard, open `crystal-games` and add it under **Settings > Variables and
+   Secrets** as `ORIGIN_SECRET`. Choose the type **Secret**, because the next release removes
+   variables of any other type.
+3. Pass on the whole site, not only `/api` and `/ws`, and add the secret as `X-Origin-Secret`. In
+   Caddy, the site then looks like this:
+
+   ```caddyfile
+   play.example.com {
+       reverse_proxy https://<address of the Worker> {
+           header_up Host {upstream_hostport}
+           header_up X-Origin-Secret <secret>
+       }
+   }
+   ```
+
+   Caddy names the player in `X-Forwarded-For` and the host in `X-Forwarded-Host` by itself. Other
+   proxies may have to be told. Never commit this file, now that it contains the secret.
+
+If the game never asks for a nickname and only says **连接已断开，正在自动重试**, the two secrets
+differ, or `X-Forwarded-Host` is missing. To replace the secret, change it in both places. Pages
+that are open come back by themselves, but whoever is away for a minute can lose the seat.
+
+The names are the ones that [Vercel](https://vercel.com/docs/routing/rewrites) uses, so its rewrites
+fit as well. Try first whether they also pass on WebSockets, because its documentation does not say
+so, and the game cannot do without them.
+
+If Cloudflare already proxies your domain, add it to the Worker as described above instead.
+Cloudflare refuses requests that pass through it twice.
 
 ### First release
 
@@ -216,6 +261,9 @@ how far back you can go:
 
 - Cloudflare refuses to go back past a release that has added, renamed or deleted a Durable Object
   class, see `exports` in `cloudflare.config.ts`.
+- It also refuses to go back past a change of `ORIGIN_SECRET`. The option
+  `--bypass-deployment-checks` overrides that, but the older version may not accept the secret that
+  the proxy sends now.
 - A release cannot open rooms that were stored with a newer `DOCUMENT_VERSION` than its own, see
   `worker/games/gomoku/document.ts`. They stay stored until a release that knows them is back. Until
   then, their players get into no other room, unless they sign out and register again.

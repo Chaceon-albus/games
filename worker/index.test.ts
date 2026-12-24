@@ -316,6 +316,113 @@ describe('rate limits', () => {
   })
 })
 
+describe('behind a reverse proxy', () => {
+  const PLAYER = '192.0.2.1'
+  const PROXY = '198.51.100.7'
+  const SECRET = 'known to the proxy'
+  const proxied = {
+    Origin: 'https://play.example',
+    'CF-Connecting-IP': PROXY,
+    'X-Forwarded-For': PLAYER,
+    'X-Forwarded-Host': 'play.example',
+    'X-Origin-Secret': SECRET
+  }
+  type Changes = { [name in keyof typeof proxied]?: string | undefined }
+
+  const UNPROVEN: [string, string | undefined, Changes][] = [
+    ['the request has no secret', SECRET, { 'X-Origin-Secret': undefined }],
+    ['the secret is wrong', SECRET, { 'X-Origin-Secret': `${SECRET}!` }],
+    ['the Worker has no secret', undefined, {}],
+    ['the Worker has an empty secret', '', { 'X-Origin-Secret': '' }]
+  ]
+
+  /** Registers a guest and opens a socket, with changes to what the proxy would send. */
+  async function visit(changes: Changes, bindings: object): Promise<[Response, Response]> {
+    const headers = new Headers()
+    for (const [name, value] of Object.entries({ ...proxied, ...changes })) {
+      if (value !== undefined) headers.set(name, value)
+    }
+    const allBindings = { ...env, ORIGIN_SECRET: SECRET, ...bindings }
+    const register = await app.request(
+      `${ORIGIN}/api/v1/gomoku/register`,
+      { method: 'POST', headers, body: JSON.stringify(registration('甲')) },
+      allBindings
+    )
+    headers.set('Upgrade', 'websocket')
+    const upgrade = await app.request(`${ORIGIN}/ws/gomoku`, { headers }, allBindings)
+    upgrade.webSocket?.accept()
+    upgrade.webSocket?.close()
+    return [register, upgrade]
+  }
+
+  /** The addresses that the two requests count for. */
+  async function countedFor(changes: Changes, bindings: object = {}): Promise<string[]> {
+    const keys: string[] = []
+    const limiter: RateLimit = {
+      limit: async ({ key }) => {
+        keys.push(key)
+        return { success: false }
+      }
+    }
+    const limiters = { API_LIMITER: limiter, SOCKET_LIMITER: limiter }
+    for (const response of await visit(changes, { ...bindings, ...limiters })) {
+      await expectError(response, 429, 'RATE_LIMITED')
+    }
+    return keys
+  }
+
+  it.each([
+    ['the player', PLAYER, PLAYER],
+    ['the player with an IPv6 address', '2001:db8::1', '2001:db8::1'],
+    ['the player who has made up another address', `10.0.0.1, ${PLAYER}`, PLAYER],
+    ['the player if Cloudflare has added the proxy', `${PLAYER},${PROXY}`, PLAYER],
+    ['the player if both have happened', `10.0.0.1, ${PLAYER}, ${PROXY}`, PLAYER],
+    ['the proxy if it names nobody', undefined, PROXY],
+    ['the proxy if the list is empty', '', PROXY],
+    ['the proxy if it names only itself', PROXY, PROXY]
+  ])('a request counts for %s', async (_, forwardedFor, address) => {
+    expect(await countedFor({ 'X-Forwarded-For': forwardedFor })).toEqual([address, address])
+  })
+
+  it.each(UNPROVEN)('a request counts for the proxy if %s', async (_, ORIGIN_SECRET, changes) => {
+    const keys = await countedFor({ Origin: ORIGIN, ...changes }, { ORIGIN_SECRET })
+    expect(keys).toEqual([PROXY, PROXY])
+  })
+
+  it('pages of the host that the proxy names are accepted', async () => {
+    const [register, upgrade] = await visit({}, {})
+    expect(register.status).toBe(200)
+    expect(upgrade.status).toBe(101)
+  })
+
+  it.each([
+    'https://evil.example',
+    'http://play.example',
+    'https://play.example:8443',
+    ORIGIN,
+    undefined
+  ])('the origin %s is refused', async origin => {
+    for (const response of await visit({ Origin: origin }, {})) {
+      await expectError(response, 403, 'FORBIDDEN_ORIGIN')
+    }
+  })
+
+  it.each(['https://play.example', ORIGIN])(
+    'the origin %s is refused if the proxy names no host',
+    async origin => {
+      for (const response of await visit({ Origin: origin, 'X-Forwarded-Host': undefined }, {})) {
+        await expectError(response, 403, 'FORBIDDEN_ORIGIN')
+      }
+    }
+  )
+
+  it.each(UNPROVEN)('pages of another host are refused if %s', async (_, secret, changes) => {
+    for (const response of await visit(changes, { ORIGIN_SECRET: secret })) {
+      await expectError(response, 403, 'FORBIDDEN_ORIGIN')
+    }
+  })
+})
+
 describe('page shell', () => {
   // The test runtime has no built assets, so this stands in for the asset binding.
   const assets = { fetch: async (request: Request) => new Response(new URL(request.url).pathname) }

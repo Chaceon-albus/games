@@ -20,6 +20,7 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { methodNotAllowed } from 'hono/method-not-allowed'
+import { timingSafeEqual } from 'hono/utils/buffer'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { getLobby, getRoom } from './contract'
 import { isCredential } from './credentials'
@@ -27,7 +28,8 @@ import { isCredential } from './credentials'
 export { GomokuRoom } from './games/gomoku/room'
 export { GomokuLobby } from './lobby/lobby'
 
-type AppEnv = { Bindings: Env }
+// `cloudflare.config.ts` can only declare secrets that have to be there, and this one is optional.
+type AppEnv = { Bindings: Env & { ORIGIN_SECRET?: string } }
 
 const SESSION_COOKIE = 'gomoku_session'
 const SESSION_COOKIE_PATH = '/api/v1/gomoku'
@@ -65,7 +67,7 @@ app.use(
 )
 
 const requireSameOrigin: MiddlewareHandler<AppEnv> = async (c, next) => {
-  if (!isSameOrigin(c)) return errorResponse(c, 403, 'FORBIDDEN_ORIGIN', 'Foreign origin')
+  if (!(await isSameOrigin(c))) return errorResponse(c, 403, 'FORBIDDEN_ORIGIN', 'Foreign origin')
   await next()
 }
 
@@ -134,7 +136,7 @@ app.get('/ws/gomoku', async c => {
   if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
     return errorResponse(c, 426, 'UPGRADE_REQUIRED', 'Expected a WebSocket upgrade')
   }
-  if (!isSameOrigin(c)) return errorResponse(c, 403, 'FORBIDDEN_ORIGIN', 'Foreign origin')
+  if (!(await isSameOrigin(c))) return errorResponse(c, 403, 'FORBIDDEN_ORIGIN', 'Foreign origin')
   const roomId = c.req.query('roomId')
   if (roomId !== undefined && !roomIdSchema.safeParse(roomId).success) {
     return errorResponse(c, 400, 'INVALID_PAYLOAD', 'Invalid roomId')
@@ -177,14 +179,40 @@ app.onError((error, c) => {
 // Helpers
 
 async function isRateLimited(c: Context<AppEnv>, limiter: RateLimit): Promise<boolean> {
-  // Cloudflare always sets the address. Where it is missing, as in local development, everyone
-  // shares one limit.
-  const { success } = await limiter.limit({ key: c.req.header('CF-Connecting-IP') ?? 'unknown' })
+  const { success } = await limiter.limit({ key: await clientAddress(c) })
   return !success
 }
 
-function isSameOrigin(c: Context<AppEnv>): boolean {
-  return c.req.header('Origin') === new URL(c.req.url).origin
+/** Whom a request counts for. */
+async function clientAddress(c: Context<AppEnv>): Promise<string> {
+  // Cloudflare always sets the address. Where it is missing, as in local development, everyone
+  // shares one limit.
+  const address = c.req.header('CF-Connecting-IP') ?? 'unknown'
+  if (!(await isTrustedProxy(c))) return address
+  // Each hop appends the address that has called it, so Cloudflare may have added the proxy itself.
+  // The proxy has seen the last one before that. Players can make up all the others.
+  const hops = (c.req.header('X-Forwarded-For') ?? '').split(',').map(hop => hop.trim())
+  if (hops.at(-1) === address) hops.pop()
+  return hops.at(-1) || address
+}
+
+/** Whether a page has sent the request to its own host. */
+async function isSameOrigin(c: Context<AppEnv>): Promise<boolean> {
+  const url = new URL(c.req.url)
+  const host = (await isTrustedProxy(c)) ? c.req.header('X-Forwarded-Host') : url.host
+  return !!host && c.req.header('Origin') === `${url.protocol}//${host}`
+}
+
+/**
+ * Behind a reverse proxy, all requests seem to come from one address and go to another host. The
+ * proxy names the real ones in `X-Forwarded-For` and `X-Forwarded-Host`. Anybody can send these
+ * headers, so they only count together with the secret that the proxy shares with the Worker.
+ */
+async function isTrustedProxy(c: Context<AppEnv>): Promise<boolean> {
+  const secret = c.env.ORIGIN_SECRET
+  // The logs of Cloudflare hide the value, because the name of the header contains `secret`.
+  const given = c.req.header('X-Origin-Secret')
+  return !!secret && !!given && (await timingSafeEqual(given, secret))
 }
 
 async function readJson(c: Context<AppEnv>): Promise<unknown> {
